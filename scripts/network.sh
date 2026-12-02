@@ -6,10 +6,12 @@ exec 9>.state/lifecycle.lock
 flock 9
 owns_process() {
   [[ -f .state/active/pid ]] || return 1
-  local pid
+  local pid command args
   read -r pid < .state/active/pid
-  [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] &&
-    tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$PWD/src/network.ts"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  command=$(LC_ALL=C ps -ww -p "$pid" -o command=) || return 1
+  args="--import $PWD/src/node-hooks.ts $PWD/src/network.ts"
+  [[ "$command" == "node $args" || "$command" == */"node $args" ]]
 }
 if [[ "$1" == down ]]; then
   exec 8>.state/operation.lock

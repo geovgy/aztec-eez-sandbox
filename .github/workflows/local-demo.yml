@@ -1,0 +1,33 @@
+name: Local composer
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  demo:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Set up macOS tools
+        if: runner.os == 'macOS'
+        run: |
+          brew install bash coreutils flock jq python
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
+      - name: Build and run both directions and rollback tests
+        run: make typecheck demo test-e2e
+      - name: Stop the local network
+        if: always()
+        run: make demo-down
+      - name: Run upstream EEZ counter scenarios
+        run: make reference

@@ -2,16 +2,29 @@
 
 This demo runs a public Noir counter on an Aztec local network and a Solidity counter on that network’s Anvil L1. A call from either chain increments the other counter and consumes its return value during the originating application transaction. On a fresh deployment both counters start at 7. Each caller stores 8.
 
-## Run
+## Install on macOS or Linux
 
-On Ubuntu 24.04 x86-64, install the system dependencies:
+Install Node.js **24.22.1** with npm on either platform. With nvm, run `nvm install && nvm use` in the clone. Binary installers are also available. The first build needs internet access. [Node.js 24.22.1 downloads](https://nodejs.org/dist/v24.22.1/)
+
+**macOS.** Install the Xcode Command Line Tools (`xcode-select --install` if absent) and Homebrew. Use Homebrew's Bash and GNU utilities for the upstream installers and test scripts. Run these commands in the shell where you will run `make`. [Aztec local network prerequisites](https://docs.aztec.network/developers/getting_started_on_local_network) · [Homebrew flock](https://formulae.brew.sh/formula/flock)
+
+```sh
+brew install bash coreutils flock jq python
+export PATH="$(brew --prefix bash)/bin:$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix)/bin:$PATH"
+```
+
+**Linux.** Use a glibc-based distribution with Bash, make, Git, curl, CA certificates, jq, flock, ps, tar, xz, Python 3, and a C/C++ build toolchain. For Debian or Ubuntu:
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y ca-certificates curl git jq util-linux build-essential python3 xz-utils
+sudo apt-get install -y ca-certificates curl git jq procps util-linux build-essential python3 xz-utils
 ```
 
-Use Bash and install Node.js with npm. Node.js 24.22.1 is the tested version; Aztec requires at least 24.15. The Aztec installer uses npm to build native dependencies with Python and a C/C++ compiler. On the first build, `make` downloads Aztec 6.0.0 with its release package lock, Foundry, Solidity 0.8.34, Noir libraries, and the pinned EEZ sources. [Node.js 24.22.1 downloads](https://nodejs.org/dist/v24.22.1/)
+On Fedora, the corresponding packages are `gcc gcc-c++ make python3 git jq procps-ng util-linux tar gzip xz ca-certificates` and a curl executable. On both platforms the bootstrap downloads Aztec 6.0.0 with its release package lock, Foundry, Solidity 0.8.34, Noir libraries, and the pinned EEZ sources.
+
+## Run
+
+From the clone, use the same commands on both platforms.
 
 ```sh
 make demo         # build, start the local network, deploy, run both directions
