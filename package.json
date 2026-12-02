@@ -1,0 +1,9 @@
+{
+  "name": "local-aztec-eez",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.15.0"
+  }
+}

@@ -1,0 +1,6 @@
+.work/
+.state/
+node_modules
+out/
+cache/
+noir/target/
