@@ -2,37 +2,27 @@
 
 This demo runs a public Noir counter on an Aztec local network and a Solidity counter on that network’s Anvil L1. A call from either chain increments the other counter and consumes its return value during the originating application transaction. On a fresh deployment both counters start at 7. Each caller stores 8.
 
-## Install on macOS or Linux
+## Run on macOS or Linux
 
-Choose the system dependencies for your host below. The first build needs internet access.
-
-**macOS.** Install the Xcode Command Line Tools (`xcode-select --install` if absent) and Homebrew. Use Homebrew's Bash and GNU utilities for the upstream installers and test scripts. Run these commands in the shell where you will run `make`. [Aztec local network prerequisites](https://docs.aztec.network/developers/getting_started_on_local_network) · [Homebrew flock](https://formulae.brew.sh/formula/flock)
-
-```sh
-brew install bash coreutils flock jq python
-export PATH="$(brew --prefix bash)/bin:$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix)/bin:$PATH"
-```
-
-**Linux.** Use a glibc-based distribution with Bash, make, Git, curl, CA certificates, jq, flock, ps, tar, xz, Python 3, and a C/C++ build toolchain. For Debian or Ubuntu:
-
-```sh
-sudo apt-get update
-sudo apt-get install -y ca-certificates curl git jq procps util-linux build-essential python3 xz-utils
-```
-
-On Fedora, the corresponding packages are `gcc gcc-c++ make python3 git jq procps-ng util-linux tar gzip xz ca-certificates` and a curl executable.
-
-**Both platforms.** Install Node.js **24.22.1** with npm. With nvm, run `nvm install && nvm use` in the clone. Binary installers are also available. The bootstrap downloads Aztec 6.0.0 with its release package lock, Foundry, Solidity 0.8.34, Noir libraries, and the pinned EEZ sources. [Node.js 24.22.1 downloads](https://nodejs.org/dist/v24.22.1/)
-
-## Run
-
-From the clone, use the same commands on both platforms.
+From the clone, use Node.js **24.22.1** with npm (`nvm install && nvm use` if you use nvm). The first `make demo` downloads Aztec 6.0.0, Foundry (including Anvil), the contract compilers, and the pinned EEZ sources.
 
 ```sh
 make demo         # build, start the local network, deploy, run both directions
 make test-e2e     # exercise success, rollback, replay, and recovery on this network
 make demo-down    # stop the Aztec node and the Anvil it owns
 ```
+
+<details>
+<summary>First-time setup or a missing command</summary>
+
+The first install uses Python 3, make, and a C/C++ compiler to build a native npm dependency. The launcher uses `flock` to serialize operations. You can use the copies already on your PATH.
+
+- **macOS.** Xcode Command Line Tools provide Git, make, and the compiler (`xcode-select --install` if missing). Check `bash --version` and `command -v flock`. If you have Apple's Bash 3.2 or lack `flock`, install the corresponding Homebrew formula (`bash` or `flock`) and put it on PATH. If `realpath` or `sort -V` is unavailable, install `coreutils` and add `$(brew --prefix coreutils)/libexec/gnubin` to PATH. [Aztec macOS instructions](https://docs.aztec.network/developers/getting_started_on_local_network)
+- **Linux (glibc).** Developer workstations usually have Bash, Git, curl, tar, ps, and system certificates. If you're missing the compiler or Python, the relevant packages are `build-essential` and `python3` on Debian or Ubuntu, or `make gcc gcc-c++ python3` on Fedora. The `util-linux` package supplies `flock`.
+
+The optional `make reference` runner uses `jq`. If needed, install it with your package manager.
+
+</details>
 
 `make demo-up` starts and deploys without running either counter. Calling it again reuses the running instance. `make demo` prints before/after state, both transaction hashes, the EVM block, and the Aztec checkpoint number and archive root. Subsequent demos increment the current counters. Starting after shutdown creates a fresh network with its own deployment directory.
 
