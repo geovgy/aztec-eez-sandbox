@@ -4,7 +4,9 @@ This demo runs a public Noir counter on an Aztec local network and a Solidity co
 
 ## Run on macOS or Linux
 
-From the clone, use Node.js **24.22.1** with npm (`nvm install && nvm use` if you use nvm). The first `make demo` downloads Aztec 6.0.0, Foundry (including Anvil), the contract compilers, and the pinned EEZ sources.
+Use Node.js **24.15.0 or newer** with npm. If you want the exact version used in CI, `nvm install && nvm use` in the clone selects 24.22.1. [Aztec 6.0.0 version requirements](https://install.aztec-labs.com/6.0.0/versions)
+
+The first `make demo` downloads Aztec 6.0.0, Foundry (including Anvil), the contract compilers, and the pinned EEZ sources.
 
 ```sh
 make demo         # build, start the local network, deploy, run both directions
