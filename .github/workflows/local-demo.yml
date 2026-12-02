@@ -31,7 +31,11 @@ jobs:
           make demo test-e2e
           test "$pid" = "$(cat .state/active/pid)"
           make demo-down
-          if kill -0 "$pid" 2>/dev/null; then exit 1; fi
+          while IFS= read -r rpc; do
+            status=0
+            curl --silent --noproxy '*' --max-time 3 --output /dev/null "$rpc" || status=$?
+            test "$status" -eq 7  # Connection refused on the recorded RPC port.
+          done < <(jq -r '.l1, .l2' .state/active/network.json)
       - name: Stop the local network
         if: always()
         run: make demo-down
