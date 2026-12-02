@@ -4,7 +4,14 @@ This demo runs a public Noir counter on an Aztec local network and a Solidity co
 
 ## Run
 
-Use Linux x86-64, Bash, Git, curl, jq, make, flock, and Node.js 24.15 or newer. This demo was tested with Node.js 24.22.1. The first build needs network access to fetch the pinned tools, Solidity compiler and Noir libraries.
+On Ubuntu 24.04 x86-64, install the system dependencies:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl git jq util-linux build-essential python3 xz-utils
+```
+
+Use Bash and install Node.js with npm. Node.js 24.22.1 is the tested version; Aztec requires at least 24.15. The Aztec installer uses npm to build native dependencies with Python and a C/C++ compiler. On the first build, `make` downloads Aztec 6.0.0 with its release package lock, Foundry, Solidity 0.8.34, Noir libraries, and the pinned EEZ sources. [Node.js 24.22.1 downloads](https://nodejs.org/dist/v24.22.1/)
 
 ```sh
 make demo         # build, start the local network, deploy, run both directions
