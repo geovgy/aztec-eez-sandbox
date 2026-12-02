@@ -4,7 +4,7 @@ This demo runs a public Noir counter on an Aztec local network and a Solidity co
 
 ## Install on macOS or Linux
 
-Install Node.js **24.22.1** with npm on either platform. With nvm, run `nvm install && nvm use` in the clone. Binary installers are also available. The first build needs internet access. [Node.js 24.22.1 downloads](https://nodejs.org/dist/v24.22.1/)
+Choose the system dependencies for your host below. The first build needs internet access.
 
 **macOS.** Install the Xcode Command Line Tools (`xcode-select --install` if absent) and Homebrew. Use Homebrew's Bash and GNU utilities for the upstream installers and test scripts. Run these commands in the shell where you will run `make`. [Aztec local network prerequisites](https://docs.aztec.network/developers/getting_started_on_local_network) · [Homebrew flock](https://formulae.brew.sh/formula/flock)
 
@@ -20,7 +20,9 @@ sudo apt-get update
 sudo apt-get install -y ca-certificates curl git jq procps util-linux build-essential python3 xz-utils
 ```
 
-On Fedora, the corresponding packages are `gcc gcc-c++ make python3 git jq procps-ng util-linux tar gzip xz ca-certificates` and a curl executable. On both platforms the bootstrap downloads Aztec 6.0.0 with its release package lock, Foundry, Solidity 0.8.34, Noir libraries, and the pinned EEZ sources.
+On Fedora, the corresponding packages are `gcc gcc-c++ make python3 git jq procps-ng util-linux tar gzip xz ca-certificates` and a curl executable.
+
+**Both platforms.** Install Node.js **24.22.1** with npm. With nvm, run `nvm install && nvm use` in the clone. Binary installers are also available. The bootstrap downloads Aztec 6.0.0 with its release package lock, Foundry, Solidity 0.8.34, Noir libraries, and the pinned EEZ sources. [Node.js 24.22.1 downloads](https://nodejs.org/dist/v24.22.1/)
 
 ## Run
 
@@ -37,6 +39,8 @@ make demo-down    # stop the Aztec node and the Anvil it owns
 Both RPCs listen on loopback. `.state/active/network.json` contains the ports. `deployment.json` records the contract addresses. Each successful receipt can be reconstructed while that network is running with `node src/recover.ts <operation-id>`.
 
 `make typecheck` checks the TypeScript against contract ABIs generated from the build. `make reference` runs the two upstream EVM-only scenarios, `counter` and `counterL2`, sequentially. It builds just the reference scripts and their dependencies and uses the upstream runner unmodified.
+
+The GitHub Actions workflow tests native Linux, Apple Silicon macOS, and Intel macOS. Each job builds the contracts, runs both directions and the failure tests, checks reuse and shutdown of the node, and runs the EEZ reference scenarios. [CI workflow](.github/workflows/local-demo.yml)
 
 ## Hardware measured
 

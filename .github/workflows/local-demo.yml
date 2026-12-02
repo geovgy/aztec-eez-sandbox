@@ -24,8 +24,14 @@ jobs:
           brew install bash coreutils flock jq python
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
-      - name: Build and run both directions and rollback tests
-        run: make typecheck demo test-e2e
+      - name: Build, reuse the running network, and test both directions
+        run: |
+          make typecheck demo-up
+          pid=$(cat .state/active/pid)
+          make demo test-e2e
+          test "$pid" = "$(cat .state/active/pid)"
+          make demo-down
+          if kill -0 "$pid" 2>/dev/null; then exit 1; fi
       - name: Stop the local network
         if: always()
         run: make demo-down
