@@ -45,14 +45,19 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex) {
     throw Error('Expected a 32-byte hex operation ID');
   const d = read('deployment'),
     rpc = ethereum();
-  const logs = await rpc.getLogs({
+  const query = {
     address: d.settlement,
-    event: getAbiItem({ abi: settlementABI(), name: 'Settled' }),
     args: { id },
     fromBlock: 0n,
     toBlock: 'latest',
     strict: true,
-  });
+  } as const;
+  const abi = settlementABI();
+  const [counter, custom] = await Promise.all([
+    rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'Settled' }) }),
+    has('custom') ? rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'CustomSettled' }) }) : [],
+  ]);
+  const logs = [...counter, ...custom];
   if (!logs.length) return undefined;
   if (logs.length !== 1)
     throw Error('More than one settlement for operation ' + id);
@@ -107,6 +112,16 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex) {
   return result;
 }
 
+export async function resumeSubmitted(az: AztecSession, id: Hex) {
+  const outbox = read('submitted-' + id);
+  const receipt = await az.node.getTxReceipt(
+    TxHash.fromString(outbox.aztecTx),
+  );
+  if (receipt.status === 'dropped' && outbox.raw) {
+    await az.node.sendTx(Tx.fromBuffer(Buffer.from(outbox.raw, 'hex')));
+  }
+}
+
 export async function runOperation(
   az: AztecSession,
   fromEthereum: boolean,
@@ -129,7 +144,7 @@ export async function runOperation(
   if (has('intent-' + id)) {
     const original = read('intent-' + id);
     if (
-      fromEthereum !== original.fromEthereum ||
+      original.route || fromEthereum !== original.fromEthereum ||
       failAfterReturn !== original.failAfterReturn
     )
       throw Error('Operation ID conflict');
@@ -137,13 +152,7 @@ export async function runOperation(
     if (terminal || has('failed-' + id))
       return terminal ?? { status: 'reverted', ...read('failed-' + id) };
     if (has('submitted-' + id)) {
-      const outbox = read('submitted-' + id);
-      const receipt = await az.node.getTxReceipt(
-        TxHash.fromString(outbox.aztecTx),
-      );
-      if (receipt.status === 'dropped' && outbox.raw) {
-        await az.node.sendTx(Tx.fromBuffer(Buffer.from(outbox.raw, 'hex')));
-      }
+      await resumeSubmitted(az, id);
       return await awaitOutcome(az, id);
     }
   }

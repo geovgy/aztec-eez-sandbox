@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p .state
-exec 9>.state/lifecycle.lock
+run_dir=${EEZ_RUN_DIR:-"$PWD/.state"}
+mkdir -p "$run_dir"
+run_dir=$(cd "$run_dir" && pwd)
+exec 9>"$run_dir/lifecycle.lock"
 flock 9
 owns_process() {
-  [[ -f .state/active/pid ]] || return 1
+  [[ -f "$run_dir/active/pid" ]] || return 1
   local pid command args
-  read -r pid < .state/active/pid
+  read -r pid < "$run_dir/active/pid"
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   command=$(LC_ALL=C ps -ww -p "$pid" -o command=) || return 1
   args="--import $PWD/src/node-hooks.ts $PWD/src/network.ts"
   [[ "$command" == "node $args" || "$command" == */"node $args" ]]
 }
 if [[ "$1" == down ]]; then
-  exec 8>.state/operation.lock
+  exec 8>"$run_dir/operation.lock"
   flock 8
   if owns_process; then
-    pid=$(cat .state/active/pid)
+    pid=$(cat "$run_dir/active/pid")
     kill -TERM "$pid"
     for _ in {1..120}; do owns_process || break; sleep 0.25; done
     if owns_process; then echo 'Node still shutting down; see network.log' >&2; exit 1; fi
@@ -25,16 +27,16 @@ if [[ "$1" == down ]]; then
   exit 0
 fi
 if ! owns_process; then
-  run=$(mktemp -d "$PWD/.state/run-XXXXXX")
-  ln -sfn "$run" .state/active
-  nohup node --import "$PWD/src/node-hooks.ts" "$PWD/src/network.ts" 9>&- </dev/null > "$run/network.log" 2>&1 &
+  run=$(mktemp -d "$run_dir/run-XXXXXX")
+  ln -sfn "$run" "$run_dir/active"
+  EEZ_STATE="$run" nohup node --import "$PWD/src/node-hooks.ts" "$PWD/src/network.ts" 9>&- </dev/null > "$run/network.log" 2>&1 &
   echo $! > "$run/pid"
 fi
 for _ in {1..600}; do
   # The newly forked child can still have the shell's argv until nohup execs node.
-  if ! kill -0 "$(cat .state/active/pid)" 2>/dev/null; then tail -20 .state/active/network.log >&2; exit 1; fi
-  [[ -s .state/active/network.json ]] && break
+  if ! kill -0 "$(cat "$run_dir/active/pid")" 2>/dev/null; then tail -20 "$run_dir/active/network.log" >&2; exit 1; fi
+  [[ -s "$run_dir/active/network.json" ]] && break
   sleep 0.5
 done
-if [[ ! -s .state/active/network.json ]]; then echo 'Node has not reached readiness; see network.log' >&2; exit 1; fi
+if [[ ! -s "$run_dir/active/network.json" ]]; then echo 'Node has not reached readiness; see network.log' >&2; exit 1; fi
 node src/deploy.ts

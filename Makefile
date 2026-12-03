@@ -1,5 +1,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := demo
+export EEZ_RUN_DIR ?= $(CURDIR)/.state
+export REQUEST
 export AZTEC_HOME ?= $(HOME)/.aztec
 tools := $(AZTEC_HOME)/versions/6.0.0
 export PATH := $(tools)/internal-bin:$(tools)/bin:$(PATH)
@@ -30,10 +32,25 @@ demo-up: build
 	bash scripts/network.sh up
 
 demo: demo-up
-	flock .state/operation.lock node src/demo.ts
+	flock "$(EEZ_RUN_DIR)/operation.lock" node src/demo.ts
 
 test-e2e: demo-up
-	flock .state/operation.lock node src/e2e.ts
+	flock "$(EEZ_RUN_DIR)/operation.lock" node src/e2e.ts
 
 demo-down:
 	bash scripts/network.sh down
+
+.PHONY: custom-up custom-register custom-call custom-example
+custom-up: demo-up
+	cd custom-router && aztec compile
+	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts up
+
+custom-register:
+	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts register "$$REQUEST"
+
+custom-call:
+	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts call "$$REQUEST"
+
+custom-example: custom-up
+	cd examples/custom/noir && aztec compile
+	flock "$(EEZ_RUN_DIR)/operation.lock" node examples/custom/demo.ts

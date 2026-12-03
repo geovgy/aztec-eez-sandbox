@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.34;
+
+interface IPriceBook {
+    function price(uint256 quantity) external returns (uint256);
+}
+
+/// Independently deployed application for the local custom-contract example.
+contract PriceBook is IPriceBook {
+    address public immutable composer;
+
+    constructor(address localComposer) {
+        composer = localComposer;
+    }
+
+    uint256 public lastPrice;
+    address public lastCaller;
+
+    function price(uint256 quantity) external returns (uint256) {
+        lastPrice = quantity * 5;
+        lastCaller = msg.sender;
+        return lastPrice;
+    }
+
+    function buy(IPriceBook proxy, uint256 quantity, uint256 ceiling) external {
+        require(msg.sender == composer, "composer only");
+        uint256 total = proxy.price(quantity);
+        require(total <= ceiling, "above ceiling");
+        lastPrice = total;
+    }
+}

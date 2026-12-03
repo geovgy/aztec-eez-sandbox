@@ -1,12 +1,13 @@
 // Emit literal ABI types from the same Foundry artifacts used for deployment.
 import { readFileSync, writeFileSync } from 'node:fs';
 const contracts = {
-  EEZ: ['registerRollup', 'rollups'],
+  EEZ: ['registerRollup', 'rollups', 'computeCrossChainProxyAddress'],
   Rollup: ['initialize'],
   ECDSAProofSystem: [],
   TransparentUpgradeableProxy: [],
   LocalComposer: [
     'proofDigest',
+    'customProofDigest', 'registerPair', 'registered', 'customIntentHash', 'settleCustom', 'CustomSettled',
     'intentHash',
     'settle',
     'Settled',

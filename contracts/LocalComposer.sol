@@ -57,6 +57,20 @@ contract LocalComposer {
         bytes32 archive;
         bytes32 previousEEZRoot;
     }
+
+    struct Route {
+        bytes32 noirApp;
+        address evmApp;
+        bytes data;
+        bytes result;
+        bytes callback;
+    }
+    address public immutable registrar;
+    mapping(bytes32 => mapping(address => bool)) public registered;
+    address private callbackTarget;
+    bytes private callbackData;
+    event CustomSettled(bytes32 indexed id, bytes32 indexed aztecTx, uint256 checkpoint, bytes32 archive, bytes result);
+
     EEZ public immutable registry;
     address public immutable verifier;
     IAztecRollup public immutable nativeRollup;
@@ -80,6 +94,7 @@ contract LocalComposer {
         bytes32 noirApplication,
         address authorizedUser
     ) {
+        registrar = msg.sender;
         registry = e;
         verifier = proofSystem;
         nativeRollup = native;
@@ -97,7 +112,57 @@ contract LocalComposer {
             keccak256(abi.encode(block.chainid, address(this), id, fail, LocalCaller.incrementAztecAndStore.selector));
     }
 
+    function virtualAddress(bytes32 noirApp) public pure returns (address) {
+        return address(uint160(uint256(keccak256(abi.encode(noirApp)))));
+    }
+
+    function registerPair(bytes32 noirApp, address evmApp) external returns (address proxy) {
+        require(msg.sender == registrar && noirApp != bytes32(0) && evmApp.code.length != 0, "invalid registration");
+        registered[noirApp][evmApp] = true;
+        return registry.getOrCreateCrossChainProxy(virtualAddress(noirApp), rid);
+    }
+
+    function customIntentHash(bytes32 id, bool fromEthereum, Route calldata route) public view returns (bytes32) {
+        return keccak256(abi.encode(block.chainid, address(this), id, fromEthereum, route));
+    }
+
     function batchFor(Operation calldata op) internal view returns (ProofSystemBatchPerVerificationEntries memory b) {
+        return buildBatch(
+            op,
+            remote,
+            op.fromEthereum ? address(caller) : address(counter),
+            abi.encodeCall(ICounter.increment, ()),
+            abi.encode(op.result),
+            abi.encode(block.chainid, address(this), op)
+        );
+    }
+
+    function customBatch(Operation calldata op, Route calldata route)
+        internal
+        view
+        returns (ProofSystemBatchPerVerificationEntries memory)
+    {
+        require(registered[route.noirApp][route.evmApp], "pair not registered");
+        require(route.data.length >= 4 && route.data.length <= 260 && route.result.length <= 256, "invalid EEZ payload");
+        require(op.result == 0 && !op.failAfterReturn && op.archive != op.previousEEZRoot, "invalid custom operation");
+        return buildBatch(
+            op,
+            virtualAddress(route.noirApp),
+            route.evmApp,
+            route.data,
+            route.result,
+            abi.encode(block.chainid, address(this), op, route)
+        );
+    }
+
+    function buildBatch(
+        Operation calldata op,
+        address aztecPeer,
+        address evmPeer,
+        bytes memory data,
+        bytes memory result,
+        bytes memory context
+    ) internal view returns (ProofSystemBatchPerVerificationEntries memory b) {
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
         ExecutionEntry memory entry;
         entry.rollupUpdates = new RollupUpdate[](1);
@@ -105,10 +170,8 @@ contract LocalComposer {
             RollupUpdate({rollupId: rid, etherDelta: 0, currentRoot: op.previousEEZRoot, newRoot: op.archive});
         entry.destinationRollupId = rid;
         entry.success = true;
-        bytes memory data = abi.encodeCall(ICounter.increment, ());
-        bytes memory result = abi.encode(op.result);
         if (op.fromEthereum) {
-            entry.proxyEntryHash = crossChainCallHash(false, address(caller), 0, remote, rid, 0, data);
+            entry.proxyEntryHash = crossChainCallHash(false, evmPeer, 0, aztecPeer, rid, 0, data);
             entry.rollingHash = RollingHashBuilder.entryBegin(entry.rollupUpdates, entry.proxyEntryHash);
             entry.returnData = result;
         } else {
@@ -117,27 +180,32 @@ contract LocalComposer {
                 gas: 0,
                 revertNextNCalls: 0,
                 isStatic: false,
-                sourceAddress: remote,
+                sourceAddress: aztecPeer,
                 sourceRollupId: rid,
-                targetAddress: address(counter),
+                targetAddress: evmPeer,
                 value: 0,
                 data: data
             });
             bytes32 h = RollingHashBuilder.entryBegin(entry.rollupUpdates, 0);
-            h = RollingHashBuilder.appendCallBegin(
-                h, crossChainCallHash(false, remote, rid, address(counter), 0, 0, data)
-            );
+            h = RollingHashBuilder.appendCallBegin(h, crossChainCallHash(false, aztecPeer, rid, evmPeer, 0, 0, data));
             entry.rollingHash = RollingHashBuilder.appendCallEnd(h, true, result);
         }
         entries[0] = entry;
         b = immediateSingleRollupBatch(verifier, rid, entries, noStaticEntries());
-        b.callData = abi.encode(block.chainid, address(this), op);
+        b.callData = context;
         b.immediateEntryCount = 1;
         b.bindMsgSenderInPublicInput = true;
     }
 
     function proofDigest(Operation calldata op) external view returns (bytes32) {
-        ProofSystemBatchPerVerificationEntries memory b = batchFor(op);
+        return digest(batchFor(op));
+    }
+
+    function customProofDigest(Operation calldata op, Route calldata route) external view returns (bytes32) {
+        return digest(customBatch(op, route));
+    }
+
+    function digest(ProofSystemBatchPerVerificationEntries memory b) internal view returns (bytes32) {
         bytes32[] memory entries = new bytes32[](1);
         entries[0] = keccak256(abi.encode(b.entries[0]));
         bytes32[] memory custom = new bytes32[](1);
@@ -152,6 +220,29 @@ contract LocalComposer {
     }
 
     function settle(Operation calldata op, bytes calldata proof, bytes calldata userSignature) external {
+        verifyCheckpoint(op);
+        if (op.fromEthereum) {
+            require(ECDSA.recover(intentHash(op.id, op.failAfterReturn), userSignature) == user, "invalid intent");
+        }
+        failCaller = op.failAfterReturn;
+        post(op, batchFor(op), proof);
+        emit Settled(op.id, op.aztecTx, op.checkpoint, op.archive, op.result);
+    }
+
+    function settleCustom(Operation calldata op, Route calldata route, bytes calldata proof, bytes calldata signature)
+        external
+    {
+        verifyCheckpoint(op);
+        if (op.fromEthereum) {
+            require(ECDSA.recover(customIntentHash(op.id, true, route), signature) == user, "invalid intent");
+            callbackTarget = route.evmApp;
+            callbackData = route.callback;
+        }
+        post(op, customBatch(op, route), proof);
+        emit CustomSettled(op.id, op.aztecTx, op.checkpoint, op.archive, route.result);
+    }
+
+    function verifyCheckpoint(Operation calldata op) internal view {
         require(!completed[op.id] && op.checkpoint > 0, "duplicate or invalid checkpoint");
         require(
             nativeRollup.getPendingCheckpointNumber() == op.checkpoint
@@ -159,23 +250,33 @@ contract LocalComposer {
                 && nativeRollup.archiveAt(op.checkpoint - 1) == op.parentArchive,
             "checkpoint mismatch"
         );
-        if (op.fromEthereum) {
-            require(ECDSA.recover(intentHash(op.id, op.failAfterReturn), userSignature) == user, "invalid intent");
-        }
+    }
+
+    function post(Operation calldata op, ProofSystemBatchPerVerificationEntries memory b, bytes calldata proof)
+        internal
+    {
         completed[op.id] = true;
-        ProofSystemBatchPerVerificationEntries memory b = batchFor(op);
         b.proofs[0] = proof;
         inCallback = op.fromEthereum;
-        failCaller = op.failAfterReturn;
         registry.postAndVerifyBatch(b);
         (, bytes32 consumedRoot,) = registry.rollups(rid);
         require(!inCallback && consumedRoot == op.archive, "EEZ entry not consumed");
-        emit Settled(op.id, op.aztecTx, op.checkpoint, op.archive, op.result);
     }
 
     function executeMetaCrossChainTransactions() external {
         require(msg.sender == address(registry) && inCallback, "unexpected callback");
         inCallback = false;
-        caller.incrementAztecAndStore(failCaller);
+        if (callbackTarget == address(0)) {
+            caller.incrementAztecAndStore(failCaller);
+        } else {
+            address target = callbackTarget;
+            bytes memory data = callbackData;
+            delete callbackTarget;
+            delete callbackData;
+            (bool ok, bytes memory reason) = target.call(data);
+            if (!ok) {
+                assembly ("memory-safe") { revert(add(reason, 32), mload(reason)) }
+            }
+        }
     }
 }
