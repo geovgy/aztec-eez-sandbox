@@ -26,8 +26,6 @@ The first install uses Python 3, make, and a C/C++ compiler to build a native np
 
 The optional `make reference` runner uses `jq`. If needed, install it with your package manager.
 
-Upgrading an older clone? After a successful `make build`, you can remove the old `.work/aztec` directory and `.work/aztec-up` download. If you have local edits in `.work/eez-core`, save them before removing that old checkout.
-
 </details>
 
 `make demo-up` starts and deploys without running either counter. Calling it again reuses the running instance. `make demo` prints before/after state, both transaction hashes, the EVM block, and the Aztec checkpoint number and archive root. Subsequent demos increment the current counters. Starting after shutdown creates a fresh network with its own deployment directory.
