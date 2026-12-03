@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := demo
-export AZTEC_HOME := $(CURDIR)/.work/aztec
+export AZTEC_HOME ?= $(HOME)/.aztec
 tools := $(AZTEC_HOME)/versions/6.0.0
 export PATH := $(tools)/internal-bin:$(tools)/bin:$(PATH)
 export ANVIL_BIN := $(tools)/internal-bin/anvil
@@ -23,7 +23,8 @@ typecheck: build
 	node_modules/.bin/tsc
 
 reference: bootstrap
-	flock .work/reference.lock bash scripts/reference.sh
+	mkdir -p .state
+	flock .state/reference.lock bash scripts/reference.sh
 
 demo-up: build
 	bash scripts/network.sh up
