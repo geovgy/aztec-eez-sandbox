@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash scripts/ensure-flock.sh
 export AZTEC_HOME="${AZTEC_HOME:-$HOME/.aztec}"
 version=6.0.0
 release="$AZTEC_HOME/versions/$version"

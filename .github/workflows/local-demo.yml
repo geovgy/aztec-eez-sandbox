@@ -21,7 +21,7 @@ jobs:
       - name: Set up macOS tools
         if: runner.os == 'macOS'
         run: |
-          brew install bash coreutils flock jq python
+          brew install bash coreutils jq python
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
       - name: Build, reuse the running network, and test both directions

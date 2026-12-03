@@ -17,9 +17,9 @@ make demo-down    # stop the Aztec node and the Anvil it owns
 <details>
 <summary>First-time setup or a missing command</summary>
 
-The first install uses Python 3, make, and a C/C++ compiler to build a native npm dependency. The launcher uses `flock` to serialize operations. You can use the copies already on your PATH.
+The first install uses Python 3, make, and a C/C++ compiler to build a native npm dependency. Bootstrap reuses `flock` from your PATH. If it is missing, bootstrap installs it with Homebrew on macOS or with APT, DNF, YUM, Zypper, or Pacman on Linux. The Linux install uses `sudo` when run as a regular user.
 
-- **macOS.** Xcode Command Line Tools provide Git, make, and the compiler (`xcode-select --install` if missing). Check `bash --version` and `command -v flock`. If you have Apple's Bash 3.2 or lack `flock`, install the corresponding Homebrew formula (`bash` or `flock`) and put it on PATH. If `realpath` or `sort -V` is unavailable, install `coreutils` and add `$(brew --prefix coreutils)/libexec/gnubin` to PATH. [Aztec macOS instructions](https://docs.aztec.network/developers/getting_started_on_local_network)
+- **macOS.** Xcode Command Line Tools provide Git, make, and the compiler (`xcode-select --install` if missing). Check `bash --version`. If you have Apple’s Bash 3.2, install `bash` with Homebrew and put it on PATH. If `realpath` or `sort -V` is unavailable, install `coreutils` and add `$(brew --prefix coreutils)/libexec/gnubin` to PATH. [Aztec macOS instructions](https://docs.aztec.network/developers/getting_started_on_local_network)
 - **Linux (glibc).** Developer workstations usually have Bash, Git, curl, tar, ps, and system certificates. If you're missing the compiler or Python, the relevant packages are `build-essential` and `python3` on Debian or Ubuntu, or `make gcc gcc-c++ python3` on Fedora. The `util-linux` package supplies `flock`.
 
 The optional `make reference` runner uses `jq`. If needed, install it with your package manager.
