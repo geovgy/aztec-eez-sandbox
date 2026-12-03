@@ -15,7 +15,7 @@ bootstrap:
 	bash scripts/bootstrap.sh
 
 build: bootstrap
-	forge build -j 1 --skip test --skip script
+	"$(FORGE_BIN)" build -j 1 --skip test --skip script
 	node scripts/abis.mjs
 	cd noir && aztec compile
 
