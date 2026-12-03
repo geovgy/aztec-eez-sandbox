@@ -27,6 +27,8 @@ jobs:
       - name: Build, reuse the running network, and test both directions
         run: |
           make typecheck demo-up
+          test node_modules -ef "$HOME/.aztec/versions/6.0.0/node_modules"
+          test ! -e .work/aztec
           pid=$(cat .state/active/pid)
           make demo test-e2e
           test "$pid" = "$(cat .state/active/pid)"
