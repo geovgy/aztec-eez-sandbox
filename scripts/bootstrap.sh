@@ -37,11 +37,4 @@ if [[ ! node_modules -ef "$release/node_modules" && ( -L node_modules || ! -e no
   ln -sfn "$release/node_modules" node_modules
 fi
 
-mkdir -p .work
-pin=9a1f815336c20d28e5ec5cecbf195c41fbd5ab0f
-if [[ ! -d .work/eez-core/.git ]]; then git init -q .work/eez-core; fi
-if ! git -C .work/eez-core cat-file -e "$pin^{commit}" 2>/dev/null; then
-  git -C .work/eez-core fetch -q --depth=1 https://github.com/eez-association/eez-core-protocol.git "$pin"
-fi
-git -C .work/eez-core checkout -q --detach "$pin"
-git -C .work/eez-core submodule update --init --recursive --depth=1
+git submodule update --init --recursive --depth 1

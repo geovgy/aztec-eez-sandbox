@@ -23,7 +23,8 @@ typecheck: build
 	node_modules/.bin/tsc
 
 reference: bootstrap
-	flock .work/reference.lock bash scripts/reference.sh
+	mkdir -p .state
+	flock .state/reference.lock bash scripts/reference.sh
 
 demo-up: build
 	bash scripts/network.sh up

@@ -1,0 +1,3 @@
+[submodule "lib/eez-core-protocol"]
+	path = lib/eez-core-protocol
+	url = https://github.com/eez-association/eez-core-protocol

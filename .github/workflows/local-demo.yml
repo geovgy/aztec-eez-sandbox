@@ -28,7 +28,7 @@ jobs:
         run: |
           make typecheck demo-up
           test node_modules -ef "$HOME/.aztec/versions/6.0.0/node_modules"
-          test ! -e .work/aztec
+          test ! -e .work
           pid=$(cat .state/active/pid)
           make demo test-e2e
           test "$pid" = "$(cat .state/active/pid)"
@@ -42,4 +42,6 @@ jobs:
         if: always()
         run: make demo-down
       - name: Run upstream EEZ counter scenarios
-        run: make reference
+        run: |
+          make reference
+          git diff --exit-code --ignore-submodules=none

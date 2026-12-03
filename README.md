@@ -6,7 +6,9 @@ This demo runs a public Noir counter on an Aztec local network and a Solidity co
 
 Use Node.js **24.15.0 or newer** with npm. If you want the exact version used in CI, `nvm install && nvm use` in the clone selects 24.22.1. [Aztec 6.0.0 version requirements](https://install.aztec-labs.com/6.0.0/versions)
 
-`make demo` reuses Aztec 6.0.0 from `~/.aztec/versions/6.0.0` (or from your `AZTEC_HOME`), including its bundled Foundry tools and compilers. If the release is missing, bootstrap installs it using Aztec’s installer, which selects 6.0.0 for your stock CLI. If it’s already installed, the demo can use it even when another version is active. Clones share the same toolchain. Each clone fetches its pinned EEZ sources into `.work/eez-core`.
+`make demo` reuses Aztec 6.0.0 from `~/.aztec/versions/6.0.0` (or from your `AZTEC_HOME`), including its bundled Foundry tools and compilers. If the release is missing, bootstrap installs it using Aztec’s installer, which selects 6.0.0 for your stock CLI. If it’s already installed, the demo can use it even when another version is active. Clones share the same toolchain.
+
+EEZ is a Foundry dependency pinned as a Git submodule at `lib/eez-core-protocol`. A plain `git clone` is enough. Bootstrap initializes the submodule and its nested dependencies at their recorded commits.
 
 ```sh
 make demo         # build, start the local network, deploy, run both directions
@@ -24,7 +26,7 @@ The first install uses Python 3, make, and a C/C++ compiler to build a native np
 
 The optional `make reference` runner uses `jq`. If needed, install it with your package manager.
 
-Upgrading an older clone? After a successful `make build`, you can remove its old `.work/aztec` directory and `.work/aztec-up` download to reclaim the space.
+Upgrading an older clone? After a successful `make build`, you can remove the old `.work/aztec` directory and `.work/aztec-up` download. If you have local edits in `.work/eez-core`, save them before removing that old checkout.
 
 </details>
 

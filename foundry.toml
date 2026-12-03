@@ -1,10 +1,15 @@
 [profile.default]
 src = "contracts"
 out = "out"
-libs = [".work/eez-core/lib"]
+libs = ["lib"]
 # Automatic discovery also includes the absolute checkout path in Solidity metadata.
 auto_detect_remappings = false
-remappings = ["eez/=.work/eez-core/", "@openzeppelin/contracts/=.work/eez-core/lib/openzeppelin-contracts/contracts/", "@openzeppelin/contracts-upgradeable/=.work/eez-core/lib/openzeppelin-contracts-upgradeable/contracts/", "forge-std/=.work/eez-core/lib/forge-std/src/"]
+remappings = [
+    "eez/=lib/eez-core-protocol/",
+    "@openzeppelin/contracts/=lib/eez-core-protocol/lib/openzeppelin-contracts/contracts/",
+    "@openzeppelin/contracts-upgradeable/=lib/eez-core-protocol/lib/openzeppelin-contracts-upgradeable/contracts/",
+    "forge-std/=lib/eez-core-protocol/lib/forge-std/src/",
+]
 solc = "0.8.34"
 via_ir = true
 optimizer = true
