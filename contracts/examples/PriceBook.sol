@@ -28,6 +28,14 @@ contract PriceBook is IPriceBook {
         lastPrice = proxy.lastPrice();
     }
 
+    function readBuyRead(IPriceBook proxy, uint256 quantity, uint256 expectedBefore) external {
+        require(msg.sender == composer, "composer only");
+        require(proxy.lastPrice() == expectedBefore, "wrong initial read");
+        uint256 total = proxy.price(quantity);
+        require(proxy.lastPrice() == total, "wrong read after write");
+        lastPrice = total;
+    }
+
     function buy(IPriceBook proxy, uint256 quantity, uint256 ceiling) external {
         require(msg.sender == composer, "composer only");
         uint256 total = proxy.price(quantity);

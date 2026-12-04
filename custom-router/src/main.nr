@@ -39,11 +39,24 @@ pub contract EEZRouter {
         result
     }
 
-    // Only simulated. The remote application runs inside an AVM STATICCALL.
+    // A standalone lookup uses simulation at a pinned checkpoint.
     #[external("public")]
     #[view]
     fn read_aztec(app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         assert(self.msg_sender() == self.storage.operator.read(), "operator only");
+        self.internal.lookup(app, sender, selector, args)
+    }
+
+    #[external("public")]
+    fn observe(id: Field, app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+        assert(self.msg_sender() == self.storage.operator.read(), "operator only");
+        let result = self.internal.lookup(app, sender, selector, args);
+        self.context.emit_public_log_unsafe(0x45455a03, [id, 1, app.to_field(), sender, selector as Field].concat(args).concat(result));
+        result
+    }
+
+    #[internal("public")]
+    fn lookup(app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         let method = comptime { FunctionSelector::from_signature("eez_receive(Field,u32,[Field;17])") };
         let raw = self.context.static_call_public_function(app, method, [sender, selector as Field].concat(args), GasOpts::default());
         assert(raw.len() == 17, "expected EEZ response buffer");

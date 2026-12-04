@@ -2,7 +2,8 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 const contracts = {
   EEZ: ['registerRollup', 'rollups', 'computeCrossChainProxyAddress'],
-  LocalRegistry: ['previewStatic'],
+  LocalRegistry: ['previewStatic', 'batchPreview'],
+  LocalBatchPreview: ['quote', 'CallFailed'],
   Rollup: ['initialize'],
   ECDSAProofSystem: [],
   TransparentUpgradeableProxy: [],
@@ -10,6 +11,7 @@ const contracts = {
     'proofDigest',
     'customProofDigest', 'registerPair', 'registered', 'customIntentHash', 'settleCustom', 'CustomSettled',
     'staticCallProofDigest', 'settleStaticCall', 'staticReadProofDigest', 'settleStaticRead', 'StaticReadSettled',
+    'batchProofDigest', 'batchIntentHash', 'settleBatch', 'BatchSettled', 'StaticBatchSettled',
     'nativeProofDigest', 'syncNative',
     'intentHash',
     'settle',

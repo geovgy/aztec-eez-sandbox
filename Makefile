@@ -31,8 +31,13 @@ reference: bootstrap
 demo-up: build
 	bash scripts/network.sh up
 
+ifeq ($(strip $(REQUEST)),)
 demo: demo-up
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/demo.ts
+else
+demo: custom-up
+	$(MAKE) custom-call
+endif
 
 test-e2e: demo-up
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/e2e.ts

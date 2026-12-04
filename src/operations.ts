@@ -54,13 +54,14 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex) {
     strict: true,
   } as const;
   const abi = settlementABI();
-  const [counter, custom] = await Promise.all([
+  const [counter, custom, batches] = await Promise.all([
     rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'Settled' }) }),
     has('custom') ? rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'CustomSettled' }) }) : [],
+    read('network').customProtocolVersion >= 3 ? rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'BatchSettled' }) }) : [],
   ]);
-  const logs = [...counter, ...custom];
+  const logs = [...counter, ...custom, ...batches];
   if (!logs.length) {
-    if (read('network').customProtocolVersion === 2) return await recoverStaticRead(id);
+    if (read('network').customProtocolVersion >= 2) return await recoverStaticRead(id);
     return undefined;
   }
   if (logs.length !== 1)
@@ -104,7 +105,7 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex) {
   const result = {
     id,
     status: 'settled' as const,
-    result: a.result,
+    ...('results' in a ? { results: a.results } : { result: a.result }),
     ethereumTx: log.transactionHash,
     ethereumBlock: log.blockNumber.toString(),
     aztecTx: a.aztecTx,
