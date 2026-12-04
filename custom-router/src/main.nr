@@ -4,8 +4,8 @@ use aztec::macros::aztec;
 pub contract EEZRouter {
     use aztec::{
         context::gas::GasOpts,
-        macros::{functions::{external, initializer}, storage::storage},
-        protocol::{abis::function_selector::FunctionSelector, address::AztecAddress, traits::ToField},
+        macros::{functions::{external, initializer, internal, view}, storage::storage},
+        protocol::{abis::function_selector::FunctionSelector, address::AztecAddress, hash::poseidon2_hash, traits::ToField},
         state_vars::PublicMutable,
     };
 
@@ -16,6 +16,7 @@ pub contract EEZRouter {
         active: PublicMutable<AztecAddress, Context>,
         operation: PublicMutable<Field, Context>,
         response: PublicMutable<[Field; 17], Context>,
+        static_key: PublicMutable<Field, Context>,
     }
 
     #[external("public")]
@@ -38,10 +39,63 @@ pub contract EEZRouter {
         result
     }
 
+    // Only simulated. The remote application runs inside an AVM STATICCALL.
+    #[external("public")]
+    #[view]
+    fn read_aztec(app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+        assert(self.msg_sender() == self.storage.operator.read(), "operator only");
+        let method = comptime { FunctionSelector::from_signature("eez_receive(Field,u32,[Field;17])") };
+        let raw = self.context.static_call_public_function(app, method, [sender, selector as Field].concat(args), GasOpts::default());
+        assert(raw.len() == 17, "expected EEZ response buffer");
+        let mut result = [0; 17];
+        for i in 0..17 { result[i] = raw[i]; }
+        result
+    }
+
     // Set up and consume the quote inside one Aztec transaction. The application
     // can use the returned bytes in its own state changes before control returns.
     #[external("public")]
     fn start(id: Field, app: AztecAddress, target: Field, selector: u32, args: [Field; 17], extra: [Field; 17], expected: [Field; 17]) {
+        self.internal.run_application(id, app, target, selector, args, extra, expected);
+        assert(self.storage.operation.read() == 0, "application did not call Ethereum");
+    }
+
+    #[external("public")]
+    fn start_static(id: Field, app: AztecAddress, target: Field, selector: u32, args: [Field; 17], extra: [Field; 17], expected: [Field; 17]) {
+        let key = poseidon2_hash([target, selector as Field].concat(args));
+        assert(key != 0, "invalid read key");
+        self.storage.static_key.write(key);
+        self.internal.run_application(id, app, target, selector, args, extra, expected);
+        assert(self.storage.operation.read() == 0, "application did not request the static call");
+        self.storage.static_key.write(0);
+    }
+
+    #[external("public")]
+    #[view]
+    fn read_ethereum(id: Field, target: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+        self.internal.static_result(id, target, selector, args)
+    }
+
+    // The originating application authorizes the remote call. Its view functions
+    // can inspect the same quote before this one-use dispatch.
+    #[external("public")]
+    fn static_call_ethereum(id: Field, target: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+        let result = self.internal.static_result(id, target, selector, args);
+        self.storage.operation.write(0);
+        self.context.emit_public_log_unsafe(0x45455a03, [id, 0, self.msg_sender().to_field(), target, selector as Field].concat(args).concat(result));
+        result
+    }
+
+    #[internal("public")]
+    fn static_result(id: Field, target: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+        assert((id != 0) & (id == self.storage.operation.read()) & (self.msg_sender() == self.storage.active.read()), "unexpected caller or operation");
+        let key = self.storage.static_key.read();
+        assert((key != 0) & (key == poseidon2_hash([target, selector as Field].concat(args))), "unexpected static read");
+        self.storage.response.read()
+    }
+
+    #[internal("public")]
+    fn run_application(id: Field, app: AztecAddress, target: Field, selector: u32, args: [Field; 17], extra: [Field; 17], expected: [Field; 17]) {
         assert(self.msg_sender() == self.storage.user.read(), "user only");
         assert((id != 0) & (self.storage.operation.read() == 0), "operation active");
         self.storage.operation.write(id);
@@ -49,12 +103,12 @@ pub contract EEZRouter {
         self.storage.response.write(expected);
         let method = comptime { FunctionSelector::from_signature("eez_start(Field,Field,u32,[Field;17],[Field;17])") };
         let _ = self.context.call_public_function(app, method, [id, target, selector as Field].concat(args).concat(extra), GasOpts::default());
-        assert(self.storage.operation.read() == 0, "application did not call Ethereum");
     }
 
     #[external("public")]
     fn call_ethereum(id: Field, target: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         let app = self.msg_sender();
+        assert(self.storage.static_key.read() == 0, "mutable call during static read");
         assert((id != 0) & (id == self.storage.operation.read()) & (app == self.storage.active.read()), "unexpected caller or operation");
         self.storage.operation.write(0);
         let result = self.storage.response.read();

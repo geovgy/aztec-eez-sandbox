@@ -1,3 +1,4 @@
+import { recoverStaticRead } from './static-read.ts';
 import type { AztecSession } from './aztec.ts';
 import type { Hex } from 'viem';
 import { randomBytes } from 'node:crypto';
@@ -58,7 +59,10 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex) {
     has('custom') ? rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'CustomSettled' }) }) : [],
   ]);
   const logs = [...counter, ...custom];
-  if (!logs.length) return undefined;
+  if (!logs.length) {
+    if (read('network').customProtocolVersion === 2) return await recoverStaticRead(id);
+    return undefined;
+  }
   if (logs.length !== 1)
     throw Error('More than one settlement for operation ' + id);
   const log = logs[0],

@@ -3,6 +3,7 @@ pragma solidity 0.8.34;
 
 interface IPriceBook {
     function price(uint256 quantity) external returns (uint256);
+    function lastPrice() external view returns (uint256);
 }
 
 /// Independently deployed application for the local custom-contract example.
@@ -20,6 +21,11 @@ contract PriceBook is IPriceBook {
         lastPrice = quantity * 5;
         lastCaller = msg.sender;
         return lastPrice;
+    }
+
+    function readRemote(IPriceBook proxy) external {
+        require(msg.sender == composer, "composer only");
+        lastPrice = proxy.lastPrice();
     }
 
     function buy(IPriceBook proxy, uint256 quantity, uint256 ceiling) external {

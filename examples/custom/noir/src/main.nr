@@ -26,13 +26,18 @@ pub contract PriceBook {
     fn eez_receive(sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         assert(self.msg_sender() == self.storage.router.read(), "router only");
         assert(sender == self.storage.peer.read(), "wrong Ethereum caller");
-        assert(selector == 0x26a49e37, "unknown selector");
-        assert((args[0] == 32) & (args[1] == 0) & ((args[2] as u64 as Field) == args[2]), "bad quantity");
-        let total = args[2] * 3;
-        self.storage.last.write(total);
         let mut result = [0; 17];
         result[0] = 32;
-        result[2] = total;
+        if selector == 0x053f14da { // lastPrice()
+            assert(args[0] == 0, "unexpected arguments");
+            result[2] = self.storage.last.read();
+        } else {
+            assert(selector == 0x26a49e37, "unknown selector");
+            assert((args[0] == 32) & (args[1] == 0) & ((args[2] as u64 as Field) == args[2]), "bad quantity");
+            let total = args[2] * 3;
+            self.storage.last.write(total);
+            result[2] = total;
+        }
         result
     }
 
@@ -41,12 +46,25 @@ pub contract PriceBook {
         let router = self.storage.router.read();
         assert(self.msg_sender() == router, "router only");
         assert(target == self.storage.peer.read(), "wrong destination");
-        assert(selector == 0x26a49e37, "unknown selector");
-        let result = self.call(EEZRouter::at(router).call_ethereum(id, target, selector, args));
+        let result = if selector == 0x053f14da {
+            let predicted = self.view(EEZRouter::at(router).read_ethereum(id, target, selector, args));
+            // extra 0x01 exercises an application that only inspects the quote.
+            if extra[0] == 0 {
+                let confirmed = self.call(EEZRouter::at(router).static_call_ethereum(id, target, selector, args));
+                assert(predicted == confirmed, "unexpected response");
+            }
+            predicted
+        } else {
+            assert(selector == 0x26a49e37, "unknown selector");
+            self.call(EEZRouter::at(router).call_ethereum(id, target, selector, args))
+        };
         assert((result[0] == 32) & (result[1] == 0), "bad price");
         self.storage.last.write(result[2]);
-        assert(extra[0] == 0, "late application revert");
+        assert((selector == 0x053f14da) | (extra[0] == 0), "late application revert");
     }
+
+    #[external("public")]
+    fn set_price(value: Field) { self.storage.last.write(value); }
 
     #[external("public")]
     #[view]

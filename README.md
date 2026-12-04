@@ -38,7 +38,7 @@ The GitHub Actions workflow tests native Linux, Apple Silicon macOS, and Intel m
 
 ## Test your own contracts
 
-`make custom-up` starts or reuses the local network and deploys a shared Noir router. Leave it running while you deploy and register additional application pairs. The counter demo also works on this network. If your running network was created before custom routing was added, use `export EEZ_RUN_DIR="$PWD/.state/custom"` before the commands below to start a separate network. Its RPC URLs, addresses and receipts live in `$EEZ_RUN_DIR/active`.
+`make custom-up` starts or reuses the local network and deploys a shared Noir router. Leave it running while you deploy and register additional application pairs. The counter demo also works on this network. Static reads need the version 2 contracts and publisher. If your running network predates them, use `export EEZ_RUN_DIR="$PWD/.state/static"` before the commands below to start or reuse a separate network. Its RPC URLs, addresses and receipts live in `$EEZ_RUN_DIR/active`.
 
 Try a complete example from the repository root:
 
@@ -48,6 +48,8 @@ active="${EEZ_RUN_DIR:-.state}/active"
 make custom-register REQUEST="$active/example-pair.json"
 make custom-call REQUEST="$active/example-to-aztec.json"
 make custom-call REQUEST="$active/example-to-ethereum.json"
+make custom-call REQUEST="$active/example-read-aztec.json"
+make custom-call REQUEST="$active/example-read-ethereum.json"
 ```
 
 The example deploys two price books. The Solidity buyer calls `proxy.price(quantity)`, checks the returned price against its ceiling, and stores it. In the reverse direction the Noir book calls Ethereum through the router and stores the Solidity price. The two contracts deliberately quote different prices. A failing ceiling rolls back both application writes. The example saves usable JSON requests with the actual deployment addresses. [Example driver](examples/custom/demo.ts) · [Solidity application](contracts/examples/PriceBook.sol) · [Noir application](examples/custom/noir/src/main.nr)
@@ -57,17 +59,28 @@ The example deploys two price books. The Solidity buyer calls `proxy.price(quant
 | Direction | Application interface |
 |---|---|
 | Ethereum → Aztec | The settlement contract invokes your Solidity application with `callback` calldata. Your application calls the returned EEZ proxy address using the remote function's Solidity ABI. In Noir implement the public method `eez_receive(sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17]`. Check that the router is the immediate caller before using `sender` as the remote Solidity application's address. Dispatch on the four-byte Ethereum selector and return the ABI-encoded result. |
-| Aztec → Ethereum | In Noir implement the public method `eez_start(id: Field, target: Field, selector: u32, args: [Field; 17], extra: [Field; 17])`. Authenticate the router and consume the call once using `self.call(EEZRouter::at(router).call_ethereum(id, target, selector, args))`. Your function can use the returned bytes immediately. The Solidity destination receives normal calldata, sees the EEZ proxy for the Noir application as `msg.sender`, and can be an existing contract. |
+| Aztec → Ethereum | In Noir implement the public method `eez_start(id: Field, target: Field, selector: u32, args: [Field; 17], extra: [Field; 17])`. Authenticate the router. For a mutable call, consume the result once using `self.call(EEZRouter::at(router).call_ethereum(id, target, selector, args))`. Your function can use the returned bytes immediately. The Solidity destination receives normal calldata, sees the EEZ proxy for the Noir application as `msg.sender`, and can be an existing contract. |
 
 The example's [Nargo.toml](examples/custom/noir/Nargo.toml) imports the typed router interface. A contract on the calling side can wrap an existing application. For access-controlled Solidity callbacks, check the settlement contract as the local caller.
 
 1. Put the deployed addresses in a JSON file with keys `noirApp` (32-byte hex) and `evmApp` (20-byte hex). Run `make custom-register REQUEST=pair.json`. Registration is per network, is safe to repeat, and prints the proxy for this Noir address. Multiple pairs can share the same router, registry and rollup.
 2. Create a request JSON with the same addresses, `direction` (`ethereum-to-aztec` or `aztec-to-ethereum`) and `data` (the destination function selector and encoded arguments, e.g. the output of `cast calldata 'price(uint256)' 7`). For Ethereum → Aztec also provide `callback`, e.g. the output of `cast calldata 'buy(address,uint256,uint256)' "$proxy" 7 21`. For Aztec → Ethereum an optional hex `extra` passes local arguments to the Noir caller.
-3. Run `make custom-call REQUEST=request.json`. A settled receipt includes both transaction hashes, the checkpoint and raw return bytes. Supply a stable nonzero 32-byte lowercase hex `id` with its high 16 bits clear to retry the same operation. Omitting it starts a new operation each time. Use `node src/recover.ts <id>` to recover a mined receipt. Run `make demo-down` to stop this network.
+3. Run `make custom-call REQUEST=request.json`. A settled receipt includes the L1 transaction, the Aztec checkpoint and the raw remote return bytes. Operations that submit an Aztec transaction also include its hash. Supply a stable nonzero 32-byte lowercase hex `id` with its high 16 bits clear to retry the same operation. Omitting it starts a new operation each time. Use `node src/recover.ts <id>` to recover a mined receipt. Run `make demo-down` to stop this network.
+
+### Cross-chain static reads
+
+Set the JSON boolean `"isStatic": true` on a custom-call request. Omit it for a mutable call. Use a distinct operation ID when changing modes. The caller can use the return value in a local write.
+
+| Direction | How the application reads |
+|---|---|
+| Ethereum → Aztec | Declare the remote function `view` in your Solidity proxy interface and invoke it from the supplied callback. Dispatch its selector inside the Noir contract’s existing `eez_receive`. The router simulates that handler in an AVM static frame. Getters that inspect block number or time see the Aztec simulator’s predicted next-block context. The composer posts the signed result as an EEZ static entry pinned to the native archive and invokes the callback in the same L1 transaction. |
+| Aztec → Ethereum | In `eez_start`, call `self.call(EEZRouter::at(router).static_call_ethereum(id, target, selector, args))` once to request the read and obtain its bytes. A Noir view can inspect the same quote with `self.view(EEZRouter::at(router).read_ethereum(id, target, selector, args))` before dispatch. The router checks the calling app, operation, target and calldata. EEZ executes the Solidity getter through the app’s proxy under EVM `STATICCALL` and checks its return bytes before the caller’s checkpoint can settle. |
+
+Ordinary Aztec transactions advance the native archive and its EEZ root together. An Ethereum-origin lookup uses the current checkpoint without sending an Aztec transaction. If that checkpoint changes before the L1 transaction lands, settlement reverts. A fresh operation ID requests a new quote. The EEZ proxy resolves the prepared read for the registered caller, calldata, root and verification block. [EEZ static entry specification](lib/eez-core-protocol/docs/STATIC_ENTRY.md)
 
 **Wire format and scope.** Each Noir buffer is a byte length followed by sixteen big-endian 128-bit chunks. The last chunk is padded on the right with zeros, and unused chunks are zero. For example an ABI-encoded `uint256(7)` is `[32, 0, 7, 0, …]`. This preserves all 256 bits of an EVM word. The call arguments (after the four-byte selector), return data and optional local arguments each support up to 256 bytes. The caller chooses their ABI. A void return is an all-zero buffer.
 
-The local composer supports one public, mutable, zero-ETH remote call per operation. The Make entry points serialize operations. A rejected settlement or application revert aborts the composed action. Private calls, nested cross-chain calls, static proxy reads, cross-chain ETH accounting and catching a remote revert as return data are outside this profile. Each application pair uses the same local ECDSA attester and development proving configuration as the counter demo.
+The local composer supports one public, zero-ETH remote operation (mutable call or static read) per operation. The Make entry points serialize operations. A rejected settlement or application revert aborts the composed action. Private calls, nested cross-chain calls, cross-chain ETH accounting and catching a remote revert as return data are outside this profile. Each application pair uses the same local ECDSA attester and development proving configuration as the counter demo.
 
 ## Hardware measured
 
@@ -75,7 +88,7 @@ The demo and end-to-end tests passed on a **2-vCPU Linux VM with 7.7 GiB RAM**, 
 
 On disk, the pinned Aztec toolchain occupied 1.46 GiB and the Noir dependency cache occupied 496 MiB. Allow additional room for compiler downloads, EEZ sources and build outputs, and the retained deployment data for each run. The two-counter reference build peaked at 421 MiB maximum process RSS. Separately compiling all 247 upstream Solidity files took about 16½ minutes and peaked at 4.65 GiB maximum process RSS.
 
-## How the call settles
+## How calls with an Aztec transaction settle
 
 1. The composer simulates the target and records a signed user request for an Ethereum-origin call, or loads a one-use, operator-authorized return value for an Aztec-origin call. The Noir caller consumes that value through its dispatcher and uses it immediately. A successful Noir execution emits a public log containing the operation ID, direction, and actual result.
 2. The local sequencer builds an actual Aztec checkpoint. The adapter reads the application’s log from the executed transaction, matches the intent, and signs the EEZ public-input digest. The signature binds the deployment, transition roots, Aztec transaction, and EEZ entry. A wrong simulation result either fails that match or fails EEZ’s rolling-hash check during Ethereum execution.
@@ -89,7 +102,7 @@ The Node module loader installs the integration hooks in memory for Aztec 6.0.0.
 
 The end-to-end suite reads both applications independently. It checks both call directions, both late caller reverts, an independently changed target that invalidates a quote, a rejected native checkpoint after an Ethereum write, and receipt recovery by a fresh composer process. It also checks that retrying an operation ID produces exactly one settlement.
 
-The local operator controls sequencing and the ECDSA attester. The fixture uses Aztec’s development proving configuration and synthetic epoch settlement. These results apply to the local checkpoint model. The application interface covers public, zero-value counter calls. Rollback assertions cover the target counter and caller’s stored result. The preparatory table load has its own transaction, and each chain accounts for its own fees. The native Aztec rollup, AVM execution, EEZ registry, ECDSA verification, cross-chain proxy, and Anvil receipts run as real components. All bundled identities are public development identities.
+The local operator controls sequencing and the ECDSA attester. The fixture uses Aztec’s development proving configuration and synthetic epoch settlement. These results apply to the local checkpoint model. The custom application interface covers public, zero-value calls and static reads. Rollback assertions cover the target counter and caller’s stored result. The preparatory table load has its own transaction, and each chain accounts for its own fees. The native Aztec rollup, AVM execution, EEZ registry, ECDSA verification, cross-chain proxy, and Anvil receipts run as real components. All bundled identities are public development identities.
 
 ## Sources
 
