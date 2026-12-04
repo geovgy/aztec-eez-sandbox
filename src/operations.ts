@@ -1,8 +1,11 @@
+import { verifyRequestInput, type RequestIdentity } from './settled-request.ts';
+import { recoverRevertedRead, recoverStaticRead, submitSignedRead } from './static-read.ts';
 import type { AztecSession } from './aztec.ts';
-import type { Hex } from 'viem';
+import type { Hex, TransactionSerialized } from 'viem';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { getAbiItem, padHex, toHex, parseEventLogs } from 'viem';
+import { isDeepStrictEqual } from 'node:util';
+import { getAbiItem, padHex, toHex, parseEventLogs, parseTransaction, recoverTransactionAddress } from 'viem';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import { BaseWallet } from '@aztec-labs/wallet-sdk/base-wallet';
 import { Tx, TxHash } from '@aztec-labs/stdlib/tx';
@@ -40,20 +43,32 @@ export async function values(az: AztecSession) {
     ethereumStored: Number(stored),
   };
 }
-export async function recover(az: Pick<AztecSession, 'node'>, id: Hex) {
+export async function recover(az: Pick<AztecSession, 'node'>, id: Hex, { includeMinedFailures = false } = {}) {
   if (!/^0x[0-9a-f]{64}$/i.test(id))
     throw Error('Expected a 32-byte hex operation ID');
+  id = id.toLowerCase() as Hex;
   const d = read('deployment'),
     rpc = ethereum();
-  const logs = await rpc.getLogs({
+  const query = {
     address: d.settlement,
-    event: getAbiItem({ abi: settlementABI(), name: 'Settled' }),
     args: { id },
     fromBlock: 0n,
     toBlock: 'latest',
     strict: true,
-  });
-  if (!logs.length) return undefined;
+  } as const;
+  const abi = settlementABI();
+  const [counter, custom, batches] = await Promise.all([
+    rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'Settled' }) }),
+    rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'CustomSettled' }) }),
+    read('network').customProtocolVersion >= 3 ? rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'BatchSettled' }) }) : [],
+  ]);
+  const logs = [...counter, ...custom, ...batches];
+  if (!logs.length) {
+    if (!(read('network').customProtocolVersion >= 2)) return undefined;
+    const receipt = await recoverStaticRead(id);
+    if (receipt || !includeMinedFailures) return receipt;
+    return await recoverRevertedRead(id, true);
+  }
   if (logs.length !== 1)
     throw Error('More than one settlement for operation ' + id);
   const log = logs[0],
@@ -95,7 +110,7 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex) {
   const result = {
     id,
     status: 'settled' as const,
-    result: a.result,
+    ...('results' in a ? { results: a.results } : { result: a.result }),
     ethereumTx: log.transactionHash,
     ethereumBlock: log.blockNumber.toString(),
     aztecTx: a.aztecTx,
@@ -105,6 +120,62 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex) {
   };
   save('receipt-' + id, result);
   return result;
+}
+
+async function reconcileMissingIntent(az: AztecSession, id: Hex, request: RequestIdentity) {
+  const rpc = ethereum();
+  const completed = await rpc.readContract({
+    address: read('deployment').settlement, abi: settlementABI(), functionName: 'completed', args: [id],
+  });
+  // A completed ID cannot be used again, even while Aztec is indexing its checkpoint.
+  const receipt = completed ? await awaitOutcome(az, id, { settledOnly: true })
+    : has('failed-' + id) ? await recoverRevertedRead(id) : undefined;
+  if (receipt) {
+    const tx = await rpc.getTransaction({ hash: receipt.ethereumTx });
+    await verifyRequestInput(az, id, request, tx.to, tx.input);
+    return receipt;
+  }
+  if (has('signed-read-' + id)) {
+    // A crash may leave the signed Ethereum transaction as the only local record.
+    const raw: TransactionSerialized = read('signed-read-' + id).raw;
+    const tx = parseTransaction(raw);
+    if (!tx.to || tx.to.toLowerCase() !== read('deployment').settlement.toLowerCase() ||
+      !tx.data || tx.chainId !== await rpc.getChainId() ||
+      await recoverTransactionAddress({ serializedTransaction: raw }) !== l1User.address) throw Error('Invalid signed read outbox');
+    await verifyRequestInput(az, id, request, tx.to, tx.data);
+    return submitSignedRead(id, raw);
+  }
+  if (has('submitted-' + id) || has('failed-' + id) || has('attempt-' + id)) {
+    throw Error('Original intent missing for an existing operation. Check its outcome with node src/recover.ts ' + id);
+  }
+}
+
+export async function resumeSubmitted(az: AztecSession, id: Hex) {
+  const outbox = read('submitted-' + id);
+  const receipt = await az.node.getTxReceipt(
+    TxHash.fromString(outbox.aztecTx),
+  );
+  if (receipt.status === 'dropped' && outbox.raw) {
+    await az.node.sendTx(Tx.fromBuffer(Buffer.from(outbox.raw, 'hex')));
+  }
+}
+
+export async function existingOperation(az: AztecSession, id: Hex, request: RequestIdentity) {
+  if (!has('intent-' + id)) return { receipt: await reconcileMissingIntent(az, id, request) };
+  const intent = read('intent-' + id);
+  const original = intent.route || intent.calls ? intent.request : {
+    fromEthereum: intent.fromEthereum, failAfterReturn: intent.failAfterReturn,
+  };
+  if (!isDeepStrictEqual(original, request)) throw Error('Operation ID conflict');
+  const receipt = await recover(az, id);
+  if (receipt) return { receipt };
+  if (has('failed-' + id)) return { receipt: { status: 'reverted', ...read('failed-' + id) } };
+  if (has('signed-read-' + id)) return { receipt: await submitSignedRead(id, read('signed-read-' + id).raw) };
+  if (has('submitted-' + id)) {
+    await resumeSubmitted(az, id);
+    return { receipt: await awaitOutcome(az, id) };
+  }
+  return { intent };
 }
 
 export async function runOperation(
@@ -124,34 +195,16 @@ export async function runOperation(
 ) {
   if (!/^0x[0-9a-f]{64}$/i.test(id) || BigInt(id) === 0n)
     throw Error('Expected a nonzero 32-byte hex operation ID');
+  id = id.toLowerCase() as Hex;
   const rpc = ethereum(),
     d = read('deployment');
-  if (has('intent-' + id)) {
-    const original = read('intent-' + id);
-    if (
-      fromEthereum !== original.fromEthereum ||
-      failAfterReturn !== original.failAfterReturn
-    )
-      throw Error('Operation ID conflict');
-    const terminal = await recover(az, id);
-    if (terminal || has('failed-' + id))
-      return terminal ?? { status: 'reverted', ...read('failed-' + id) };
-    if (has('submitted-' + id)) {
-      const outbox = read('submitted-' + id);
-      const receipt = await az.node.getTxReceipt(
-        TxHash.fromString(outbox.aztecTx),
-      );
-      if (receipt.status === 'dropped' && outbox.raw) {
-        await az.node.sendTx(Tx.fromBuffer(Buffer.from(outbox.raw, 'hex')));
-      }
-      return await awaitOutcome(az, id);
-    }
-  }
+  const prior = await existingOperation(az, id, { fromEthereum, failAfterReturn });
+  if (prior.receipt) return prior.receipt;
   const app = az.contract(d.noir);
   let result,
     userSignature: Hex = '0x';
-  if (has('intent-' + id)) {
-    ({ result, userSignature } = read('intent-' + id));
+  if (prior.intent) {
+    ({ result, userSignature } = prior.intent);
   } else if (fromEthereum) {
     result = Number(
       (
@@ -207,13 +260,13 @@ export async function runOperation(
     return { id, status: 'submitted', aztecTx: sent.txHash.toString() };
   return await awaitOutcome(az, id);
 }
-export async function awaitOutcome(az: AztecSession, id: Hex) {
+export async function awaitOutcome(az: AztecSession, id: Hex, { settledOnly = false } = {}) {
   for (let i = 0; i < 180; i++) {
     const recovered = await recover(az, id);
     if (recovered) return recovered;
-    if (has('failed-' + id))
+    if (!settledOnly && has('failed-' + id))
       return { status: 'reverted', ...read('failed-' + id) };
-    if (has('submitted-' + id)) {
+    if (!settledOnly && has('submitted-' + id)) {
       const { aztecTx } = read('submitted-' + id);
       const r = await az.node.getTxReceipt(TxHash.fromString(aztecTx));
       if (

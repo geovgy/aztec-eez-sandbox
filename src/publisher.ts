@@ -1,23 +1,29 @@
+import type { BatchLeg } from './custom.ts';
+import { matchesRouterLog } from './custom-codec.ts';
 import { encodeFunctionData, multicall3Abi } from 'viem';
 import { read, has, save, artifact } from './state.ts';
-import { ethereum, signer, nativeABI, settlementABI } from './ethereum.ts';
+import { ethereum, signer, multicall, nativeABI, settlementABI } from './ethereum.ts';
 
 import type { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 import type { Address, Hex } from 'viem';
 
-const multicall = '0xcA11bde05977b3631167028862bE2a173976CA11';
+const routerTag = 0x45455a02n;
+const staticRouterTag = 0x45455a03n;
 const tag = 0x45455an;
 const prepared = new WeakMap<
   Checkpoint,
   { target: Address; allowFailure: false; callData: Hex }
 >();
 function entries(checkpoint: Checkpoint) {
+  const router = has('custom') ? read('custom').router : undefined;
   const noir = has('deployment') ? read('deployment').noir : undefined;
   return checkpoint.blocks.flatMap((block) =>
     block.body.txEffects.flatMap((effect) =>
       effect.publicLogs
         .filter((log) => {
+          if ([routerTag, staticRouterTag].includes(log.fields[0]?.toBigInt()))
+            return log.contractAddress.toString() === router;
           if (log.fields[0]?.toBigInt() !== tag) return false;
           if (!noir)
             throw Error(
@@ -28,7 +34,9 @@ function entries(checkpoint: Checkpoint) {
         .map((log) => ({
           id: log.fields[1].toString(),
           fromEthereum: log.fields[2].toBigInt() === 1n,
-          result: Number(log.fields[3].toBigInt()),
+          result: log.fields[0].toBigInt() === tag ? Number(log.fields[3].toBigInt()) : 0,
+          isStatic: log.fields[0].toBigInt() === staticRouterTag,
+          customFields: log.fields[0].toBigInt() === tag ? undefined : log.fields.slice(3).map(f => f.toBigInt()),
           aztecTx: effect.txHash.toString(),
           hash: effect.txHash,
         })),
@@ -40,21 +48,43 @@ function entries(checkpoint: Checkpoint) {
 // here, whose strict inner multicall contains both legs and retains the original blob sidecar.
 export async function prepareProposal(checkpoint: Checkpoint) {
   const rows = entries(checkpoint);
-  if (!rows.length) return;
-  if (rows.length !== 1)
-    throw Error('Local profile allows one EEZ operation per checkpoint');
-  const { id, fromEthereum, result, aztecTx } = rows[0];
+  if (!rows.length) {
+    if (!has('deployment')) return;
+    const { registry, settlement } = read('deployment');
+    const rpc = ethereum();
+    // The registry can start behind the native tip if a developer transacts during deployment.
+    const [, previousRoot] = await rpc.readContract({
+      address: registry, abi: artifact('EEZ').abi, functionName: 'rollups', args: [1n],
+    });
+    const args = [BigInt(checkpoint.number), previousRoot, checkpoint.archive.root.toString()] as const;
+    const abi = settlementABI();
+    const digest = await rpc.readContract({ address: settlement, abi, functionName: 'nativeProofDigest', args });
+    const proof = await signer.sign({ hash: digest });
+    prepared.set(checkpoint, {
+      target: settlement, allowFailure: false,
+      callData: encodeFunctionData({ abi, functionName: 'syncNative', args: [...args, proof] }),
+    });
+    return;
+  }
+  const { id, fromEthereum, result, aztecTx, customFields, isStatic } = rows[0];
   const intent = has('intent-' + id) ? read('intent-' + id) : undefined;
   const d = read('deployment');
   const rpc = ethereum();
   let settlementData: Hex = '0x';
-  if (
-    intent &&
-    fromEthereum === intent.fromEthereum &&
-    result === intent.result &&
-    (fromEthereum || !intent.failAfterReturn) &&
-    !has('failed-' + id)
-  ) {
+  const submitted = has('submitted-' + id) && read('submitted-' + id).aztecTx === aztecTx;
+  const routeMatches = customFields
+    ? submitted && intent?.route && matchesRouterLog(customFields, intent.route)
+    : !intent?.route;
+  const singleMatches = intent && !intent.calls && rows.length === 1 && routeMatches &&
+    fromEthereum === intent.fromEthereum && isStatic === (intent.isStatic ?? false) &&
+    result === intent.result && (fromEthereum || !intent.failAfterReturn);
+  const batchMatches = submitted && intent?.calls?.length === rows.length &&
+    rows.every((row, i) => {
+      const leg: BatchLeg = intent.calls[i];
+      return row.id === id && row.aztecTx === aztecTx && row.fromEthereum === intent.fromEthereum &&
+        row.isStatic === leg.isStatic && row.customFields && matchesRouterLog(row.customFields, leg.route);
+    });
+  if ((singleMatches || batchMatches) && !has('failed-' + id)) {
     const [parentArchive, [, previousEEZRoot]] = await Promise.all([
       rpc.readContract({
         address: d.native,
@@ -80,14 +110,27 @@ export async function prepareProposal(checkpoint: Checkpoint) {
       parentArchive,
       failAfterReturn: intent.failAfterReturn,
     };
-    const digest = await rpc.readContract({
+    const contract = {
       address: d.settlement,
       abi: settlementABI(),
-      functionName: 'proofDigest',
-      args: [op],
-    });
+    } as const;
+    const digest = batchMatches
+      ? await rpc.readContract({ ...contract, functionName: 'batchProofDigest', args: [op, intent.calls] })
+      : intent.route
+      ? await rpc.readContract({ ...contract, functionName: isStatic ? 'staticCallProofDigest' : 'customProofDigest', args: [op, intent.route] })
+      : await rpc.readContract({ ...contract, functionName: 'proofDigest', args: [op] });
     const proof = await signer.sign({ hash: digest });
-    settlementData = encodeFunctionData({
+    settlementData = batchMatches ? encodeFunctionData({
+      abi: contract.abi, functionName: 'settleBatch', args: [op, intent.calls, proof, intent.userSignature],
+    }) : isStatic ? encodeFunctionData({
+      abi: settlementABI(),
+      functionName: 'settleStaticCall',
+      args: [op, intent.route, proof],
+    }) : intent.route ? encodeFunctionData({
+      abi: settlementABI(),
+      functionName: 'settleCustom',
+      args: [op, intent.route, proof, intent.userSignature],
+    }) : encodeFunctionData({
       abi: settlementABI(),
       functionName: 'settle',
       args: [op, proof, intent.userSignature],
@@ -139,7 +182,10 @@ export async function discard(
   checkpoint: Checkpoint,
   p2p: { handleFailedExecution(hashes: TxHash[]): Promise<unknown> },
 ) {
+  const seen = new Set<string>();
   for (const row of entries(checkpoint)) {
+    if (seen.has(row.aztecTx + row.id)) continue;
+    seen.add(row.aztecTx + row.id);
     const d = read('deployment');
     if (
       await ethereum().readContract({

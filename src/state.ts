@@ -12,7 +12,7 @@ import { abis } from '../out/demo-abis.ts';
 
 export const root = fileURLToPath(new URL('../', import.meta.url));
 export const state = resolve(
-  process.env.EEZ_STATE ?? join(root, '.state/active'),
+  process.env.EEZ_STATE ?? join(process.env.EEZ_RUN_DIR ?? join(root, '.state'), 'active'),
 );
 export function read(name: string) {
   return JSON.parse(readFileSync(join(state, name + '.json'), 'utf8'));

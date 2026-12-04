@@ -63,7 +63,7 @@ try {
     if (!address) throw Error('Missing contract address for ' + name);
     return address;
   }
-  const registry = await deploy('EEZ', [deployer.address]);
+  const registry = await deploy('LocalRegistry', [deployer.address]);
   const verifier = await deploy('ECDSAProofSystem', [
     deployer.address,
     signer.address,

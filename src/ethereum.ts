@@ -3,6 +3,7 @@ import { mnemonicToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 import { read, artifact } from './state.ts';
 
+export const multicall = '0xcA11bde05977b3631167028862bE2a173976CA11';
 const mnemonic = 'test test test test test test test test test test test junk';
 export const deployer = mnemonicToAccount(mnemonic);
 export const signer = mnemonicToAccount(mnemonic, { addressIndex: 4 });

@@ -30,7 +30,11 @@ jobs:
           test node_modules -ef "$HOME/.aztec/versions/6.0.0/node_modules"
           test ! -e .work
           pid=$(cat .state/active/pid)
-          make demo test-e2e
+          make demo test-e2e custom-example
+          make custom-register REQUEST=.state/active/example-pair.json
+          make custom-call REQUEST=.state/active/example-to-ethereum.json
+          make custom-call REQUEST=.state/active/example-read-aztec.json
+          make custom-call REQUEST=.state/active/example-read-ethereum.json
           test "$pid" = "$(cat .state/active/pid)"
           make demo-down
           while IFS= read -r rpc; do
