@@ -1,4 +1,4 @@
-import { encodeFunctionData, getAbiItem, keccak256, type Hex, TransactionNotFoundError, zeroHash } from 'viem';
+import { decodeFunctionData, encodeFunctionData, getAbiItem, keccak256, type Hex, TransactionNotFoundError, zeroHash } from 'viem';
 import { ethereum, evmWallet, nativeABI, settlementABI, signer, user } from './ethereum.ts';
 import { has, read, save } from './state.ts';
 import type { BatchLeg } from './custom.ts';
@@ -34,6 +34,50 @@ export async function recoverStaticRead(id: Hex) {
   return receipt;
 }
 
+function revertedRead(id: Hex, ethereumTx: Hex, block: bigint) {
+  return { id, status: 'reverted' as const, ethereumTx, ethereumBlock: block.toString(), reason: 'Static read settlement reverted' };
+}
+
+// Failed transactions emit no settlement event. Use the signed outbox or failure
+// journal first. An explicit recovery by ID can also search the local Anvil chain.
+export async function recoverRevertedRead(id: Hex, searchBlocks = false) {
+  const rpc = ethereum(), settlement = read('deployment').settlement.toLowerCase();
+  const abi = settlementABI().filter(item => item.type === 'function' &&
+    (item.name === 'settleStaticRead' || item.name === 'settleBatch'));
+  type Candidate = { to: string | null; from: string; input: Hex; hash: Hex };
+  function matches(tx: Candidate) {
+    if (tx.to?.toLowerCase() !== settlement || tx.from.toLowerCase() !== user.address.toLowerCase()) return false;
+    try {
+      const { functionName, args } = decodeFunctionData({ abi, data: tx.input });
+      return args[0].id === id && (functionName === 'settleStaticRead' ||
+        (args[0].fromEthereum && args[0].aztecTx === zeroHash && args[1].length > 0 && args[1].every(leg => leg.isStatic)));
+    } catch {
+      return false; // Other calls to this contract are also present in block history.
+    }
+  }
+  const hash: Hex | undefined = has('signed-read-' + id) ? keccak256(read('signed-read-' + id).raw)
+    : has('failed-' + id) ? read('failed-' + id).ethereumTx : undefined;
+  if (hash) {
+    try {
+      const tx = await rpc.getTransaction({ hash });
+      if (tx.blockNumber !== null && matches(tx) && (await rpc.getTransactionReceipt({ hash })).status === 'reverted') {
+        return revertedRead(id, hash, tx.blockNumber);
+      }
+    } catch (err) {
+      if (!(err instanceof TransactionNotFoundError)) throw err;
+    }
+  }
+  if (!searchBlocks) return undefined;
+  for (let height = await rpc.getBlockNumber(); height >= 0n; --height) {
+    const block = await rpc.getBlock({ blockNumber: height, includeTransactions: true });
+    for (const tx of block.transactions.reverse()) {
+      if (matches(tx) && (await rpc.getTransactionReceipt({ hash: tx.hash })).status === 'reverted') {
+        return revertedRead(id, tx.hash, height);
+      }
+    }
+  }
+}
+
 export async function submitStaticRead(anchor: ReadAnchor, route: Route | BatchLeg[]) {
   const rpc = ethereum(), wallet = evmWallet();
   const contract = { address: read('deployment').settlement, abi: settlementABI() } as const;
@@ -59,20 +103,25 @@ export async function submitStaticRead(anchor: ReadAnchor, route: Route | BatchL
     raw = await user.signTransaction(tx);
     save(key, { raw });
   }
+  return submitSignedRead(anchor.id, raw);
+}
+
+export async function submitSignedRead(id: Hex, raw: Hex) {
+  const rpc = ethereum();
   const hash = keccak256(raw);
   try {
     await rpc.getTransaction({ hash });
   } catch (err) {
     if (!(err instanceof TransactionNotFoundError)) throw err;
-    await wallet.sendRawTransaction({ serializedTransaction: raw });
+    await evmWallet().sendRawTransaction({ serializedTransaction: raw });
   }
   const mined = await rpc.waitForTransactionReceipt({ hash });
   if (mined.status === 'reverted') {
-    const failure = { id: anchor.id, status: 'reverted' as const, ethereumTx: hash, reason: 'Static read settlement reverted' };
-    save('failed-' + anchor.id, failure);
+    const failure = revertedRead(id, hash, mined.blockNumber);
+    save('failed-' + id, failure);
     return failure;
   }
-  const recovered = await recoverStaticRead(anchor.id);
+  const recovered = await recoverStaticRead(id);
   if (!recovered) throw Error('Mined transaction is missing the static read settlement');
   return recovered;
 }

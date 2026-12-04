@@ -35,8 +35,9 @@ ifeq ($(strip $(REQUEST)),)
 demo: demo-up
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/demo.ts
 else
-demo: custom-up
-	$(MAKE) custom-call
+demo: demo-up
+	cd custom-router && aztec compile
+	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts demo "$$REQUEST"
 endif
 
 test-e2e: demo-up

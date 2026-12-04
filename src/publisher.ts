@@ -2,13 +2,12 @@ import type { BatchLeg } from './custom.ts';
 import { matchesRouterLog } from './custom-codec.ts';
 import { encodeFunctionData, multicall3Abi } from 'viem';
 import { read, has, save, artifact } from './state.ts';
-import { ethereum, signer, nativeABI, settlementABI } from './ethereum.ts';
+import { ethereum, signer, multicall, nativeABI, settlementABI } from './ethereum.ts';
 
 import type { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 import type { Address, Hex } from 'viem';
 
-const multicall = '0xcA11bde05977b3631167028862bE2a173976CA11';
 const routerTag = 0x45455a02n;
 const staticRouterTag = 0x45455a03n;
 const tag = 0x45455an;

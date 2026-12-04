@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { encodeAbiParameters, encodeFunctionData, type Hex, keccak256, parseAbi, parseEventLogs, slice } from 'viem';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
@@ -7,9 +9,9 @@ import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
 import { aztec, checkpointWait } from '../../src/aztec.ts';
 import { customCall, type CustomRequest, registerPair } from '../../src/custom.ts';
 import { ethereum, evmWallet } from '../../src/ethereum.ts';
-import { newId } from '../../src/operations.ts';
+import { newId, runOperation } from '../../src/operations.ts';
 import { submitStaticRead } from '../../src/static-read.ts';
-import { artifact, read, root, save } from '../../src/state.ts';
+import { artifact, read, root, save, state } from '../../src/state.ts';
 
 const az = await aztec();
 try {
@@ -232,6 +234,8 @@ try {
     assert.ok(!('aztecTx' in onlyReads));
     assert.equal(await az.node.getCheckpointNumber(), before);
     await checkOnePost(onlyReads.ethereumTx);
+    const revertedReads = await customCall(az, { calls: [{ ...readAztec, callback: buy(quantity * 3n) }, readAztec] });
+    assert.equal(revertedReads.status, 'reverted');
 
     const lateFailure = await customCall(az, { calls: [inbound, readAztec, { ...inbound, callback: buy(0n) }] });
     assert.equal(lateFailure.status, 'reverted');
@@ -264,6 +268,35 @@ try {
     assert.equal((await other.book.methods.last_price().simulate({ from: az.user })).result, 55n);
     await checkOnePost(multiplePairs.ethereumTx);
     console.log('PASS two registered pairs and rollback after a later Ethereum result changed');
+
+    await assert.rejects(runOperation(az, true, { id: receipt.id }), /Operation ID conflict/);
+    const clean = mkdtempSync(join(tmpdir(), 'eez-recovery-'));
+    try {
+      for (const file of ['network.json', 'deployment.json']) copyFileSync(join(state, file), join(clean, file));
+      const env = { ...process.env, EEZ_STATE: clean, LOG_LEVEL: 'silent' };
+      const recoverCli = (id: Hex) => JSON.parse(execFileSync(process.execPath, [join(root, 'src/recover.ts'), id],
+        { env, encoding: 'utf8' }));
+      const retryCli = (payload: unknown) => {
+        const file = join(clean, 'request.json');
+        writeFileSync(file, JSON.stringify(payload));
+        return JSON.parse(execFileSync(process.execPath, [join(root, 'src/custom-cli.ts'), 'call', file],
+          { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+      };
+      const l1Before = await rpc.getBlockNumber({ cacheTime: 0 });
+      assert.deepEqual(recoverCli(first.id), first); // No saved router address.
+      assert.deepEqual(recoverCli(wrongMode.id), wrongMode); // No event or local transaction hash.
+      assert.deepEqual(recoverCli(revertedReads.id), revertedReads);
+      assert.deepEqual(retryCli({ id: onlyReads.id, calls: [readAztec, readAztec] }), onlyReads);
+      assert.deepEqual(retryCli(request), first);
+      assert.deepEqual(retryCli(batch), receipt);
+      assert.deepEqual(retryCli({ ...reverse, id: reverseReceipt.id }), reverseReceipt);
+      assert.throws(() => retryCli({ ...batch, calls: [batch.calls[0], batch.calls[2], batch.calls[1]] }), /Operation ID conflict/);
+      assert.throws(() => retryCli({ id: second.id, ...outbound, extra: '0x01' }), /Operation ID conflict/);
+      assert.equal(await rpc.getBlockNumber({ cacheTime: 0 }), l1Before);
+      console.log('PASS cold retries, counter ID collision, and recovery of successful and reverted mined receipts');
+    } finally {
+      rmSync(clean, { recursive: true, force: true });
+    }
   }
 } finally {
   await az.wallet.stop();
