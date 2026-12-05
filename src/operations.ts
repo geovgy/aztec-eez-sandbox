@@ -86,12 +86,11 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex, { include
   ]);
   if (receipt.status !== 'success' || archive !== a.archive)
     throw Error('Receipt disagrees with native archive');
+  const nativeLogs = receipt.logs.filter(l => l.address.toLowerCase() === d.native.toLowerCase());
   const proposals = parseEventLogs({
     abi: RollupAbi,
     eventName: 'CheckpointProposed',
-    logs: receipt.logs.filter(
-      (l) => l.address.toLowerCase() === d.native.toLowerCase(),
-    ),
+    logs: nativeLogs,
   });
   if (
     !proposals.some(
@@ -103,6 +102,10 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex, { include
     throw Error(
       'Native checkpoint and EEZ settlement are missing from the same receipt',
     );
+  const mockProof = parseEventLogs({ abi: RollupAbi, eventName: 'L2ProofVerified', logs: nativeLogs })
+    .find(event => event.args.checkpointNumber === a.checkpoint);
+  if (read('network').sameBlockMockProof && !mockProof)
+    throw Error('Missing native mock proof for the settled checkpoint in the same receipt');
   if (!['checkpointed', 'proven', 'finalized'].includes(l2.status))
     return undefined;
   if (!l2.hasExecutionSucceeded())
@@ -116,6 +119,7 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex, { include
     aztecTx: a.aztecTx,
     aztecBlock: Number(l2.blockNumber),
     checkpoint: a.checkpoint.toString(),
+    ...(mockProof && { mockProofLogIndex: mockProof.logIndex }),
     archive: a.archive,
   };
   save('receipt-' + id, result);

@@ -10,7 +10,7 @@ import { save } from './state.ts';
 const accounts = await getInitialTestAccountsData();
 const net = await setupLocalNetwork({
   fundedAddresses: accounts.slice(0, 2).map((a) => a.address),
-  config: { realProofs: false, minTxsPerBlock: 1, maxTxsPerBlock: 1 },
+  config: { realProofs: false, automineEnableProveEpoch: false, minTxsPerBlock: 1, maxTxsPerBlock: 1 },
 });
 const services = {};
 registerAztecNodeRpcHandlers(net.node, services);
@@ -20,6 +20,7 @@ const server = await startHttpRpcServer(
 );
 save('network', {
   customProtocolVersion: 3,
+  sameBlockMockProof: true,
   l1: net.l1RpcUrl,
   l2: 'http://127.0.0.1:' + server.port,
   pid: process.pid,

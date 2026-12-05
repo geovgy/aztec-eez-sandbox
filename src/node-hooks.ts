@@ -30,7 +30,7 @@ registerHooks({
           replaceOnce(
             String(loaded.source),
             original,
-            'request: await wrapProposal(checkpoint, {to:this.rollupContract.address, data:rollupData})',
+            'request: await wrapProposal(checkpoint, {to:this.rollupContract.address, data:rollupData}, encodedData.attestationsAndSigners.getPackedAttestations())',
           ),
       };
     }
@@ -46,7 +46,7 @@ registerHooks({
       const source = replaceOnce(
         String(loaded.source),
         beforeInsert,
-        'await prepareProposal(checkpoint);\n            ' + beforeInsert,
+        'await prepareProposal(checkpoint, this.deps.l2BlockSource, targetEpoch);\n            ' + beforeInsert,
       );
       return {
         ...loaded,

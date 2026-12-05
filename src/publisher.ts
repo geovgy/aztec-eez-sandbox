@@ -3,6 +3,11 @@ import { matchesRouterLog } from './custom-codec.ts';
 import { encodeFunctionData, multicall3Abi } from 'viem';
 import { read, has, save, artifact } from './state.ts';
 import { ethereum, signer, multicall, nativeABI, settlementABI } from './ethereum.ts';
+import { mockEpochProof } from './mock-epoch-proof.ts';
+import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
+import type { ViemCommitteeAttestations } from '@aztec-labs/ethereum/contracts/committee-attestations';
+import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
+import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
@@ -11,10 +16,11 @@ import type { Address, Hex } from 'viem';
 const routerTag = 0x45455a02n;
 const staticRouterTag = 0x45455a03n;
 const tag = 0x45455an;
-const prepared = new WeakMap<
-  Checkpoint,
-  { target: Address; allowFailure: false; callData: Hex }
->();
+type MandatoryCall = { target: Address; allowFailure: false; callData: Hex };
+const prepared = new WeakMap<Checkpoint, {
+  proof: Awaited<ReturnType<typeof mockEpochProof>>;
+  settlement?: MandatoryCall;
+}>();
 function entries(checkpoint: Checkpoint) {
   const router = has('custom') ? read('custom').router : undefined;
   const noir = has('deployment') ? read('deployment').noir : undefined;
@@ -45,8 +51,16 @@ function entries(checkpoint: Checkpoint) {
 }
 
 // The native publisher's simulation may remove failing requests. It only sees ONE proposal
-// here, whose strict inner multicall contains both legs and retains the original blob sidecar.
-export async function prepareProposal(checkpoint: Checkpoint) {
+// here, whose strict inner multicall retains the original blob sidecar.
+export async function prepareProposal(checkpoint: Checkpoint, blockSource: L2BlockSource, epoch: EpochNumber) {
+  const [proof, settlement] = await Promise.all([
+    mockEpochProof(checkpoint, blockSource, epoch),
+    prepareSettlement(checkpoint),
+  ]);
+  prepared.set(checkpoint, { proof, settlement });
+}
+
+async function prepareSettlement(checkpoint: Checkpoint): Promise<MandatoryCall | undefined> {
   const rows = entries(checkpoint);
   if (!rows.length) {
     if (!has('deployment')) return;
@@ -60,11 +74,10 @@ export async function prepareProposal(checkpoint: Checkpoint) {
     const abi = settlementABI();
     const digest = await rpc.readContract({ address: settlement, abi, functionName: 'nativeProofDigest', args });
     const proof = await signer.sign({ hash: digest });
-    prepared.set(checkpoint, {
+    return {
       target: settlement, allowFailure: false,
       callData: encodeFunctionData({ abi, functionName: 'syncNative', args: [...args, proof] }),
-    });
-    return;
+    };
   }
   const { id, fromEthereum, result, aztecTx, customFields, isStatic } = rows[0];
   const intent = has('intent-' + id) ? read('intent-' + id) : undefined;
@@ -142,23 +155,23 @@ export async function prepareProposal(checkpoint: Checkpoint) {
     checkpoint: checkpoint.number,
     archive: checkpoint.archive.root.toString(),
   });
-  prepared.set(checkpoint, {
+  return {
     target: d.settlement,
     allowFailure: false,
     callData: settlementData,
-  });
+  };
 }
 
 export function wrapProposal(
   checkpoint: Checkpoint,
   nativeCall: { to: Address; data: Hex },
+  attestations: ViemCommitteeAttestations,
 ) {
-  const settlementCall = prepared.get(checkpoint);
-  if (!settlementCall) {
-    if (entries(checkpoint).length)
-      throw Error('Missing prepared EEZ checkpoint');
-    return nativeCall;
-  }
+  const proposal = prepared.get(checkpoint);
+  if (!proposal) throw Error('Missing prepared mock epoch proof for checkpoint ' + checkpoint.number);
+  const proofData = encodeFunctionData({
+    abi: RollupAbi, functionName: 'submitEpochRootProof', args: [{ ...proposal.proof, attestations }],
+  });
   return {
     to: multicall,
     data: encodeFunctionData({
@@ -171,7 +184,8 @@ export function wrapProposal(
             allowFailure: false,
             callData: nativeCall.data,
           },
-          settlementCall,
+          { target: nativeCall.to, allowFailure: false, callData: proofData },
+          ...(proposal.settlement ? [proposal.settlement] : []),
         ],
       ],
     }),
