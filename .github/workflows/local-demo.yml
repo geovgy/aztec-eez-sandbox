@@ -24,22 +24,40 @@ jobs:
           brew install bash coreutils jq python
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
+      - name: Check Make command usage
+        run: |
+          check_usage() {
+            local expected="$1" output
+            shift
+            if output=$(make "$@" 2>&1); then
+              printf 'Expected make %s to fail\n' "$*" >&2
+              return 1
+            fi
+            printf '%s\n' "$output"
+            [[ "$output" == *"$expected"* ]]
+          }
+          help=$(make)
+          [[ "$help" == *'make counter-demo'* && "$help" == *'make eez-call REQUEST=request.json'* ]]
+          test "$(make help)" = "$help"
+          test "$(make REQUEST=request.json)" = "$help"
+          check_usage 'make eez-call REQUEST=request.json' eez-call
+          check_usage 'make eez-register REQUEST=pair.json' eez-register
+          test ! -e .state
       - name: Build, reuse the running network, and test both directions
         run: |
-          make typecheck demo-up
+          make typecheck network-up
           test node_modules -ef "$HOME/.aztec/versions/6.0.0/node_modules"
           test ! -e .work
           pid=$(cat .state/active/pid)
-          make demo test-e2e custom-example swap-example
+          make counter-demo test-e2e pricebook-demo swap-demo
           active=.state/active
-          make custom-call REQUEST="$active/swap-request.json"
-          make custom-register REQUEST="$active/example-pair.json"
+          make eez-call REQUEST="$active/swap-request.json"
+          make eez-register REQUEST="$active/example-pair.json"
           for request in to-aztec to-ethereum read-aztec read-ethereum batch-to-aztec batch-to-ethereum; do
-            make custom-call REQUEST="$active/example-$request.json"
+            make eez-call REQUEST="$active/example-$request.json"
           done
-          make demo REQUEST="$active/example-batch-to-aztec.json"
           test "$pid" = "$(cat .state/active/pid)"
-          make demo-down
+          make network-down
           while IFS= read -r rpc; do
             status=0
             curl --silent --noproxy '*' --max-time 3 --output /dev/null "$rpc" || status=$?
@@ -47,8 +65,8 @@ jobs:
           done < <(jq -r '.l1, .l2' .state/active/network.json)
       - name: Stop the local network
         if: always()
-        run: make demo-down
+        run: make network-down
       - name: Run upstream EEZ counter scenarios
         run: |
-          make reference
+          make eez-reference
           git diff --exit-code --ignore-submodules=none

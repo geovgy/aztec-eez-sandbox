@@ -22,7 +22,7 @@ const routerArtifact = () =>
 export async function enableCustom(az: AztecSession) {
   if (![1, 2, 3].includes(read('network').customProtocolVersion)) {
     throw Error(
-      'This network predates custom routing. Start a fresh network with EEZ_RUN_DIR=.state/custom make custom-up',
+      'This network predates custom routing. Start a fresh network with EEZ_RUN_DIR=.state/custom make eez-up',
     );
   }
   if (!has('custom')) {
@@ -102,7 +102,7 @@ function normalize(request: CustomRequest, continuation = false) {
   const { isStatic = false } = request;
   if (typeof isStatic !== 'boolean') throw Error('isStatic must be a boolean');
   if (isStatic && !(read('network').customProtocolVersion >= 2)) {
-    throw Error('Static calls require network version 2 or later. Start one with EEZ_RUN_DIR=.state/static make custom-up');
+    throw Error('Static calls require network version 2 or later. Start one with EEZ_RUN_DIR=.state/static make eez-up');
   }
   const fromEthereum = request.direction === 'ethereum-to-aztec';
   if (!fromEthereum && request.direction !== 'aztec-to-ethereum') throw Error('Unknown direction');
@@ -130,14 +130,13 @@ async function requireRegistration({ noirApp, evmApp }: Call) {
   }
 }
 
-async function customRouter(az: AztecSession, provision: boolean) {
-  if (provision) await enableCustom(az);
-  if (!has('custom')) throw Error('Run make custom-up on this network first');
+async function customRouter(az: AztecSession) {
+  if (!has('custom')) throw Error('Run make eez-up on this network first');
   return Contract.at(AztecAddress.fromStringUnsafe(read('custom').router), routerArtifact(), az.wallet);
 }
 
-export async function customCall(az: AztecSession, request: CustomRequest | BatchRequest, { provisionRouter = false } = {}) {
-  if ('calls' in request) return customBatch(az, request, provisionRouter);
+export async function customCall(az: AztecSession, request: CustomRequest | BatchRequest) {
+  if ('calls' in request) return customBatch(az, request);
   const identity = normalize(request);
   const { fromEthereum, noirApp, evmApp, data, extra, isStatic = false } = identity;
   const id = operationId(request.id);
@@ -147,7 +146,7 @@ export async function customCall(az: AztecSession, request: CustomRequest | Batc
   const existing = await existingOperation(az, id, identity);
   if (existing.receipt) return existing.receipt;
   let intent = existing.intent;
-  const router = await customRouter(az, provisionRouter);
+  const router = await customRouter(az);
   await requireRegistration(identity);
   const callArgs = [
     BigInt(id),
@@ -228,7 +227,7 @@ async function quoteEthereum(calls: Call[]) {
   return result;
 }
 
-async function customBatch(az: AztecSession, request: BatchRequest, provisionRouter: boolean) {
+async function customBatch(az: AztecSession, request: BatchRequest) {
   if (!(read('network').customProtocolVersion >= 3)) throw Error('Batches require a version 3 local network');
   if (Object.keys(request).some(k => k !== 'id' && k !== 'calls')) throw Error('Unexpected batch request field');
   if (!Array.isArray(request.calls) || !request.calls.length) throw Error('Expected a nonempty calls array');
@@ -245,7 +244,7 @@ async function customBatch(az: AztecSession, request: BatchRequest, provisionRou
   if (existing.receipt) return existing.receipt;
   let intent = existing.intent;
   const rpc = ethereum();
-  const router = await customRouter(az, provisionRouter);
+  const router = await customRouter(az);
   const interactions = (results: Hex[]) => new BatchCall(az.wallet, calls.map((c, i) => {
     const { selector, args } = callFields(c.data);
     const params = [AztecAddress.fromStringUnsafe(c.noirApp), BigInt(c.evmApp), selector, args];
