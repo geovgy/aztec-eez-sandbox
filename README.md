@@ -16,6 +16,8 @@ make test-e2e     # exercise success, rollback, replay, and recovery on this net
 make demo-down    # stop the Aztec node and the Anvil it owns
 ```
 
+On the first run, look for two receipts with `"status": "settled"` and `"result": 8`, one for each direction. The end-to-end tests deliberately submit transactions that revert and print `PASS` when the rollback matches the expected state.
+
 <details>
 <summary>First-time setup or a missing command</summary>
 
@@ -66,7 +68,14 @@ The example deploys two price books. The Solidity buyer calls `proxy.price(quant
 The example's [Nargo.toml](examples/custom/noir/Nargo.toml) imports the typed router interface. A contract on the calling side can wrap an existing application. For access-controlled Solidity callbacks, check the settlement contract as the local caller.
 
 1. Put the deployed addresses in a JSON file with keys `noirApp` (32-byte hex) and `evmApp` (20-byte hex). Run `make custom-register REQUEST=pair.json`. Registration is per network, is safe to repeat, and prints the proxy for this Noir address. Multiple pairs can share the same router, registry and rollup.
-2. Create a request JSON with the same addresses, `direction` (`ethereum-to-aztec` or `aztec-to-ethereum`) and `data` (the destination function selector and encoded arguments, e.g. the output of `cast calldata 'price(uint256)' 7`). For Ethereum → Aztec also provide `callback`, e.g. the output of `cast calldata 'buy(address,uint256,uint256)' "$proxy" 7 21`. For Aztec → Ethereum an optional hex `extra` passes local arguments to the Noir caller.
+2. Create a request JSON with the same addresses, `direction` (`ethereum-to-aztec` or `aztec-to-ethereum`) and `data` (the destination function selector and encoded arguments). For Ethereum → Aztec also provide `callback`. For Aztec → Ethereum an optional hex `extra` passes local arguments to the Noir caller. Set `proxy` to the address printed by registration. These commands encode both fields with the bundled Foundry tool.
+
+   ```sh
+   cast_bin="${AZTEC_HOME:-$HOME/.aztec}/versions/6.0.0/bin/aztec-cast"
+   "$cast_bin" calldata 'price(uint256)' 7                        # data
+   "$cast_bin" calldata 'buy(address,uint256,uint256)' "$proxy" 7 21  # callback
+   ```
+
 3. Run `make custom-call REQUEST=request.json`. A settled receipt includes the L1 transaction, the Aztec checkpoint and the raw remote return bytes. Operations that submit an Aztec transaction also include its hash. Supply a stable nonzero 32-byte lowercase hex `id` with its high 16 bits clear to retry the same operation. Omitting it starts a new operation each time.
 
 Use `node src/recover.ts <id>` to recover a successful settlement or a mined, reverted Ethereum-origin static read or static-only batch. The command prefers a successful settlement for the ID. A reverted read emits no settlement event, so recovery uses its recorded transaction hash or searches local Anvil block history. A proposal rejected before mining has no L1 receipt. Run `make demo-down` to stop this network.

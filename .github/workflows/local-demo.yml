@@ -31,10 +31,12 @@ jobs:
           test ! -e .work
           pid=$(cat .state/active/pid)
           make demo test-e2e custom-example
-          make custom-register REQUEST=.state/active/example-pair.json
-          make custom-call REQUEST=.state/active/example-to-ethereum.json
-          make custom-call REQUEST=.state/active/example-read-aztec.json
-          make custom-call REQUEST=.state/active/example-read-ethereum.json
+          active=.state/active
+          make custom-register REQUEST="$active/example-pair.json"
+          for request in to-aztec to-ethereum read-aztec read-ethereum batch-to-aztec batch-to-ethereum; do
+            make custom-call REQUEST="$active/example-$request.json"
+          done
+          make demo REQUEST="$active/example-batch-to-aztec.json"
           test "$pid" = "$(cat .state/active/pid)"
           make demo-down
           while IFS= read -r rpc; do
