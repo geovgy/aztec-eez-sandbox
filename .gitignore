@@ -6,3 +6,4 @@ cache/
 noir/target/
 custom-router/target/
 examples/custom/noir/target/
+examples/swap/noir/target/

@@ -38,6 +38,25 @@ Both RPCs listen on loopback. `.state/active/network.json` contains the ports. `
 
 The GitHub Actions workflow tests native Linux, Apple Silicon macOS, and Intel macOS. Each job builds the contracts, runs both directions and the failure tests, checks reuse and shutdown of the node, and runs the EEZ reference scenarios. [CI workflow](.github/workflows/local-demo.yml)
 
+## Swap private Aztec tokens on Anvil
+
+```sh
+make swap-example
+make custom-call REQUEST="${EEZ_RUN_DIR:-.state}/active/swap-request.json"  # retrieve the same receipt
+make demo-down
+```
+
+Each run deploys two reference tokens on Aztec 6.0.0. On Anvil it deploys the corresponding ERC-20s, a funded vault, and a fee-free constant-product pool. Alice starts with 100 private A backed by 100 ERC-20 A in the vault. All amounts are whole token units.
+
+1. Alice unshields 30 A into her public balance. In the same wallet transaction she authorizes the Noir swap app to burn exactly 30 A for each of the two example operation IDs.
+2. The pool initially quotes 58 B. An independent trader sells A after the quote, reducing the output to 48 B. The first swap requires 58, so settlement fails. The example checks that Alice still has 70 private A and 30 public A, that zero B was issued, and that the pool recorded only the independent trade.
+3. Alice submits a fresh swap with a minimum of 48 B. Her Noir app burns the 30 public A and calls the vault through EEZ. On Anvil the vault exchanges 30 ERC-20 A for 48 ERC-20 B. The app mints the returned amount to Alice’s public B balance. The driver verifies both Aztec token supplies against the underlying vault balances.
+4. Alice shields all 48 B, then sends 1 B privately to a second account to demonstrate spendability. She finishes with 70 private A, 47 private B, and zero public A or B.
+
+The burn, L1 swap, and public mint settle together. Unshielding and shielding are separate Aztec wallet transactions. The swap amounts and ERC-20 transfers are public. This example uses the demo’s local attester and development proving settings. [Example driver](examples/swap/demo.ts) · [Noir swap app](examples/swap/noir/src/main.nr) · [Anvil vault and pool](contracts/examples/SwapVault.sol)
+
+The active directory contains `swap-request.json` with the successful operation ID. A retry returns its original receipt. The driver also prints the name of the matching `swap-deployment-<id>.json` file with the token, vault, pool and application addresses.
+
 ## Test your own contracts
 
 `make custom-up` starts or reuses the local network and deploys a shared Noir router. Leave it running while you deploy and register additional application pairs. Both Make targets use the same Anvil, Aztec node, publisher, settlement contract and EEZ registry. `make demo` drives the bundled counters by default. `make demo REQUEST=batch.json` and `make custom-call REQUEST=batch.json` submit the same request to registered application pairs. Single static reads require network version 2 or later, and ordered batches require version 3. To keep an older deployment running, use `export EEZ_RUN_DIR="$PWD/.state/ordered"` before the commands below to start a separate network. Its RPC URLs, addresses and receipts live in `$EEZ_RUN_DIR/active`.
@@ -113,7 +132,7 @@ The pinned Aztec account entrypoint accepts up to five application calls per tra
 
 **Wire format and scope.** Each Noir buffer is a byte length followed by sixteen big-endian 128-bit chunks. The last chunk is padded on the right with zeros, and unused chunks are zero. For example an ABI-encoded `uint256(7)` is `[32, 0, 7, 0, …]`. This preserves all 256 bits of an EVM word. The call arguments (after the four-byte selector), return data and optional local arguments each support up to 256 bytes. The caller chooses their ABI. A void return is an all-zero buffer.
 
-The local composer supports public, zero-ETH calls. The Make entry points serialize submissions to the network. A rejected settlement or application revert aborts the composed action. Private calls, nested cross-chain calls, cross-chain ETH accounting and catching a remote revert as return data are outside this profile. Each application pair uses the same local ECDSA attester and development proving configuration as the counter demo.
+The local composer supports public, zero-ETH calls. The Make entry points serialize submissions to the network. A rejected settlement or application revert aborts the composed action. Private cross-chain calls, nested cross-chain calls, cross-chain ETH accounting and catching a remote revert as return data are outside this profile. Each application pair uses the same local ECDSA attester and development proving configuration as the counter demo.
 
 ## Hardware measured
 

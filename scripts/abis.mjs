@@ -22,12 +22,17 @@ const contracts = {
   ],
   LocalCounter: ['value', 'increment'],
   LocalCaller: ['stored'],
+  SwapVault: ['tokenA', 'tokenB', 'pool', 'bindProxy', 'swap'],
+  SwapPool: ['quote', 'swap'],
+};
+const sources = {
+  LocalCounter: 'LocalComposer',
+  LocalCaller: 'LocalComposer',
+  SwapPool: 'SwapVault',
 };
 const bindings = {};
 for (const [name, methods] of Object.entries(contracts)) {
-  const source = ['LocalCounter', 'LocalCaller'].includes(name)
-    ? 'LocalComposer'
-    : name;
+  const source = sources[name] ?? name;
   const { abi } = JSON.parse(
     readFileSync('out/' + source + '.sol/' + name + '.json', 'utf8'),
   );

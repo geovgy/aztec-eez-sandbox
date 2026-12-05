@@ -46,7 +46,7 @@ test-e2e: demo-up
 demo-down:
 	bash scripts/network.sh down
 
-.PHONY: custom-up custom-register custom-call custom-example
+.PHONY: custom-up custom-register custom-call custom-example swap-example
 custom-up: demo-up
 	cd custom-router && aztec compile
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts up
@@ -60,3 +60,7 @@ custom-call:
 custom-example: custom-up
 	cd examples/custom/noir && aztec compile
 	flock "$(EEZ_RUN_DIR)/operation.lock" node examples/custom/demo.ts
+
+swap-example: custom-up
+	cd examples/swap/noir && aztec compile
+	flock "$(EEZ_RUN_DIR)/operation.lock" node examples/swap/demo.ts

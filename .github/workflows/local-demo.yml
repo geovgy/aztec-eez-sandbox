@@ -30,8 +30,9 @@ jobs:
           test node_modules -ef "$HOME/.aztec/versions/6.0.0/node_modules"
           test ! -e .work
           pid=$(cat .state/active/pid)
-          make demo test-e2e custom-example
+          make demo test-e2e custom-example swap-example
           active=.state/active
+          make custom-call REQUEST="$active/swap-request.json"
           make custom-register REQUEST="$active/example-pair.json"
           for request in to-aztec to-ethereum read-aztec read-ethereum batch-to-aztec batch-to-ethereum; do
             make custom-call REQUEST="$active/example-$request.json"
