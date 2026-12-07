@@ -2,7 +2,7 @@ import type { BatchLeg } from './custom.ts';
 import { matchesRouterLog } from './custom-codec.ts';
 import { encodeFunctionData, multicall3Abi } from 'viem';
 import { read, has, save, artifact } from './state.ts';
-import { ethereum, signer, multicall, nativeABI, settlementABI } from './ethereum.ts';
+import { ethereum, signer, multicall, nativeABI, signedBatchCalldata, settlementABI } from './ethereum.ts';
 import { mockEpochProof } from './mock-epoch-proof.ts';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import type { ViemCommitteeAttestations } from '@aztec-labs/ethereum/contracts/committee-attestations';
@@ -23,13 +23,14 @@ const prepared = new WeakMap<Checkpoint, {
 }>();
 function entries(checkpoint: Checkpoint) {
   const router = has('custom') ? read('custom').router : undefined;
+  const sourceRouter = has('source-router') ? read('source-router').router : undefined;
   const noir = has('deployment') ? read('deployment').noir : undefined;
   return checkpoint.blocks.flatMap((block) =>
     block.body.txEffects.flatMap((effect) =>
       effect.publicLogs
         .filter((log) => {
           if ([routerTag, staticRouterTag].includes(log.fields[0]?.toBigInt()))
-            return log.contractAddress.toString() === router;
+            return [router, sourceRouter].includes(log.contractAddress.toString());
           if (log.fields[0]?.toBigInt() !== tag) return false;
           if (!noir)
             throw Error(
@@ -127,27 +128,27 @@ async function prepareSettlement(checkpoint: Checkpoint): Promise<MandatoryCall 
       address: d.settlement,
       abi: settlementABI(),
     } as const;
-    const digest = batchMatches
-      ? await rpc.readContract({ ...contract, functionName: 'batchProofDigest', args: [op, intent.calls] })
-      : intent.route
-      ? await rpc.readContract({ ...contract, functionName: isStatic ? 'staticCallProofDigest' : 'customProofDigest', args: [op, intent.route] })
-      : await rpc.readContract({ ...contract, functionName: 'proofDigest', args: [op] });
-    const proof = await signer.sign({ hash: digest });
-    settlementData = batchMatches ? encodeFunctionData({
-      abi: contract.abi, functionName: 'settleBatch', args: [op, intent.calls, proof, intent.userSignature],
-    }) : isStatic ? encodeFunctionData({
-      abi: settlementABI(),
-      functionName: 'settleStaticCall',
-      args: [op, intent.route, proof],
-    }) : intent.route ? encodeFunctionData({
-      abi: settlementABI(),
-      functionName: 'settleCustom',
-      args: [op, intent.route, proof, intent.userSignature],
-    }) : encodeFunctionData({
-      abi: settlementABI(),
-      functionName: 'settle',
-      args: [op, proof, intent.userSignature],
-    });
+    if (batchMatches) {
+      settlementData = await signedBatchCalldata(op, intent.calls, intent.userSignature, intent.outer);
+    } else {
+      const digest = intent.route
+        ? await rpc.readContract({ ...contract, functionName: isStatic ? 'staticCallProofDigest' : 'customProofDigest', args: [op, intent.route] })
+        : await rpc.readContract({ ...contract, functionName: 'proofDigest', args: [op] });
+      const proof = await signer.sign({ hash: digest });
+      settlementData = isStatic ? encodeFunctionData({
+        abi: settlementABI(),
+        functionName: 'settleStaticCall',
+        args: [op, intent.route, proof],
+      }) : intent.route ? encodeFunctionData({
+        abi: settlementABI(),
+        functionName: 'settleCustom',
+        args: [op, intent.route, proof, intent.userSignature],
+      }) : encodeFunctionData({
+        abi: settlementABI(),
+        functionName: 'settle',
+        args: [op, proof, intent.userSignature],
+      });
+    }
   }
   save('attempt-' + id, {
     id,

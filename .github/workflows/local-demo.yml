@@ -42,6 +42,8 @@ jobs:
           test "$(make REQUEST=request.json)" = "$help"
           check_usage 'make eez-call REQUEST=request.json' eez-call
           check_usage 'make eez-register REQUEST=pair.json' eez-register
+          ./eez --help | grep -F "./eez register NAME"
+          if ./eez register; then exit 1; fi
           test ! -e .state
       - name: Build, reuse the running network, and test both directions
         run: |
@@ -49,9 +51,18 @@ jobs:
           test node_modules -ef "$HOME/.aztec/versions/6.0.0/node_modules"
           test ! -e .work
           pid=$(cat .state/active/pid)
-          make counter-demo test-e2e pricebook-demo swap-demo
+          make counter-demo test-e2e pricebook-demo swap-demo test-routes pricebook-deploy
+          bash scripts/test-named-calls.sh
           active=.state/active
-          make eez-call REQUEST="$active/swap-request.json"
+          counter="$active/counter-demo.json"
+          ./eez compose --chain ethereum "$(jq -er .evmApp "$counter")" 'incrementAztec()' |
+            jq -e '.status == "settled" and (.results | length == 1)'
+          ./eez compose --chain aztec "$(jq -er .noirApp "$counter")" 'increment_ethereum_and_store()' |
+            jq -e '.status == "settled" and (.results | length == 1)'
+          swap_id=$(jq -er .id "$active/swap-request.json")
+          swap_app=$(jq -er .to "$active/swap-request.json")
+          ./eez compose --chain aztec --id "$swap_id" "$swap_app" 'swap(u128,u128)' 30 48 |
+            jq -e --arg id "$swap_id" '.id == $id and .status == "settled"'
           make eez-register REQUEST="$active/example-pair.json"
           for request in to-aztec to-ethereum read-aztec read-ethereum batch-to-aztec batch-to-ethereum; do
             make eez-call REQUEST="$active/example-$request.json"

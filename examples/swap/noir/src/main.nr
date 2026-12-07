@@ -3,49 +3,55 @@ use aztec::macros::aztec;
 #[aztec]
 pub contract TokenSwap {
     use aztec::{
-        macros::{functions::{external, initializer}, storage::storage},
+        macros::{functions::{external, initializer, view}, storage::storage},
         protocol::address::AztecAddress,
-        state_vars::PublicImmutable,
+        state_vars::{PublicImmutable, PublicMutable},
     };
-    use eez_router::EEZRouter;
+    use ethereum_proxy::EthereumProxy;
     use token::Token;
 
     #[storage]
     struct Storage<Context> {
-        router: PublicImmutable<AztecAddress, Context>,
-        vault: PublicImmutable<Field, Context>,
+        source_router: PublicImmutable<AztecAddress, Context>,
+        vault_proxy: PublicImmutable<AztecAddress, Context>,
         alice: PublicImmutable<AztecAddress, Context>,
         token_a: PublicImmutable<AztecAddress, Context>,
         token_b: PublicImmutable<AztecAddress, Context>,
+        burn_nonce: PublicMutable<Field, Context>,
     }
 
     #[external("public")]
     #[initializer]
-    fn constructor(router: AztecAddress, vault: Field, alice: AztecAddress, token_a: AztecAddress, token_b: AztecAddress) {
-        self.storage.router.initialize(router);
-        self.storage.vault.initialize(vault);
+    fn constructor(source_router: AztecAddress, vault_proxy: AztecAddress, alice: AztecAddress, token_a: AztecAddress, token_b: AztecAddress) {
+        self.storage.source_router.initialize(source_router);
+        self.storage.vault_proxy.initialize(vault_proxy);
         self.storage.alice.initialize(alice);
         self.storage.token_a.initialize(token_a);
         self.storage.token_b.initialize(token_b);
+        self.storage.burn_nonce.write(1);
     }
 
     #[external("public")]
-    fn eez_start(id: Field, target: Field, selector: u32, args: [Field; 17], extra: [Field; 17]) {
-        let router = self.storage.router.read();
-        assert(self.msg_sender() == router, "router only");
-        assert(target == self.storage.vault.read(), "wrong L1 vault");
-        assert(selector == 0xf3bfa1f3, "expected swap(uint128,uint128)");
-        assert((extra[0] == 0) & (args[0] == 64) & (args[1] == 0) & (args[3] == 0), "invalid swap arguments");
-        let amount_in = args[2] as u128;
-        let minimum_out = args[4] as u128;
-        assert((amount_in as Field == args[2]) & (minimum_out as Field == args[4]), "amount exceeds u128");
+    #[view]
+    fn next_burn_nonce() -> Field { self.storage.burn_nonce.read() }
 
+    #[external("public")]
+    fn swap(amount_in: u128, minimum_out: u128) {
+        assert(self.msg_sender() == self.storage.source_router.read(), "composer only");
         let alice = self.storage.alice.read();
-        // Alice authorizes this app to burn this exact amount once, using the EEZ operation ID as nonce.
-        self.call(Token::at(self.storage.token_a.read()).burn_public(alice, amount_in, id));
-        let result = self.call(EEZRouter::at(router).call_ethereum(id, target, selector, args));
+        // The one-use burn approval and nonce advance both roll back if the swap fails.
+        let nonce = self.storage.burn_nonce.read();
+        self.storage.burn_nonce.write(nonce + 1);
+        self.call(Token::at(self.storage.token_a.read()).burn_public(alice, amount_in, nonce));
+
+        let mut args = [0; 17];
+        args[0] = 64;
+        args[2] = amount_in as Field;
+        args[4] = minimum_out as Field;
+        let vault = EthereumProxy::at(self.storage.vault_proxy.read());
+        let result = self.call(vault.call_ethereum(0xf3bfa1f3, args)); // swap(uint128,uint128)
         let amount_out = result[2] as u128;
-        assert((result[0] == 32) & (result[1] == 0) & (amount_out as Field == result[2]), "invalid L1 result");
+        assert((result[0] == 32) & (result[1] == 0) & (result[2] == amount_out as Field), "invalid L1 result");
         assert((amount_out > 0) & (amount_out >= minimum_out), "minimum output");
         self.call(Token::at(self.storage.token_b.read()).mint_to_public(alice, amount_out));
     }

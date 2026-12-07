@@ -1,7 +1,7 @@
 import { verifyRequestInput, type RequestIdentity } from './settled-request.ts';
 import { recoverRevertedRead, recoverStaticRead, submitSignedRead } from './static-read.ts';
 import type { AztecSession } from './aztec.ts';
-import type { Hex, TransactionSerialized } from 'viem';
+import type { Address, Hex, TransactionSerialized } from 'viem';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -20,18 +20,20 @@ import { checkpointWait } from './aztec.ts';
 import { read, save, has, artifact } from './state.ts';
 
 export const newId = () => padHex(toHex(randomBytes(30)), { size: 32 });
-export async function values(az: AztecSession) {
+export async function values(
+  az: AztecSession, app = az.contract(read('deployment').noir), caller: Address = read('deployment').caller,
+) {
   const d = read('deployment'),
     rpc = ethereum();
   const [{ result }, value, stored] = await Promise.all([
-    az.contract(d.noir).methods.values().simulate({ from: az.user }),
+    app.methods.values().simulate({ from: az.user }),
     rpc.readContract({
       address: d.counter,
       abi: artifact('LocalCounter', 'LocalComposer').abi,
       functionName: 'value',
     }),
     rpc.readContract({
-      address: d.caller,
+      address: caller,
       abi: artifact('LocalCaller', 'LocalComposer').abi,
       functionName: 'stored',
     }),
@@ -126,14 +128,17 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex, { include
   return result;
 }
 
-async function reconcileMissingIntent(az: AztecSession, id: Hex, request: RequestIdentity) {
+async function reconcileMissingIntent(az: AztecSession, id: Hex, request: RequestIdentity, suppliedId: boolean) {
   const rpc = ethereum();
   const completed = await rpc.readContract({
     address: read('deployment').settlement, abi: settlementABI(), functionName: 'completed', args: [id],
   });
   // A completed ID cannot be used again, even while Aztec is indexing its checkpoint.
+  // Reverted reads emit no event and leave completed(id) false. An explicit retry
+  // must check Anvil history even when it has lost every local file for that ID.
+  const searchHistory = suppliedId && read('network').customProtocolVersion >= 2;
   const receipt = completed ? await awaitOutcome(az, id, { settledOnly: true })
-    : has('failed-' + id) ? await recoverRevertedRead(id) : undefined;
+    : searchHistory || has('failed-' + id) ? await recoverRevertedRead(id, searchHistory) : undefined;
   if (receipt) {
     const tx = await rpc.getTransaction({ hash: receipt.ethereumTx });
     await verifyRequestInput(az, id, request, tx.to, tx.input);
@@ -164,8 +169,8 @@ export async function resumeSubmitted(az: AztecSession, id: Hex) {
   }
 }
 
-export async function existingOperation(az: AztecSession, id: Hex, request: RequestIdentity) {
-  if (!has('intent-' + id)) return { receipt: await reconcileMissingIntent(az, id, request) };
+export async function existingOperation(az: AztecSession, id: Hex, request: RequestIdentity, suppliedId: boolean) {
+  if (!has('intent-' + id)) return { receipt: await reconcileMissingIntent(az, id, request, suppliedId) };
   const intent = read('intent-' + id);
   const original = intent.route || intent.calls ? intent.request : {
     fromEthereum: intent.fromEthereum, failAfterReturn: intent.failAfterReturn,
@@ -186,7 +191,7 @@ export async function runOperation(
   az: AztecSession,
   fromEthereum: boolean,
   {
-    id = newId(),
+    id: requestedId,
     failAfterReturn = false,
     beforeSubmit = undefined,
     submitOnly = false,
@@ -197,12 +202,13 @@ export async function runOperation(
     submitOnly?: boolean;
   } = {},
 ) {
+  let id = requestedId ?? newId();
   if (!/^0x[0-9a-f]{64}$/i.test(id) || BigInt(id) === 0n)
     throw Error('Expected a nonzero 32-byte hex operation ID');
   id = id.toLowerCase() as Hex;
   const rpc = ethereum(),
     d = read('deployment');
-  const prior = await existingOperation(az, id, { fromEthereum, failAfterReturn });
+  const prior = await existingOperation(az, id, { fromEthereum, failAfterReturn }, requestedId !== undefined);
   if (prior.receipt) return prior.receipt;
   const app = az.contract(d.noir);
   let result,

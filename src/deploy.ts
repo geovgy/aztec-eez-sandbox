@@ -137,8 +137,8 @@ try {
     network: read('network'),
   });
   console.log(
-    'Deployed EEZ, authenticated verifier, and both counter applications',
-    { noir, settlement },
+    'Deployed the sandbox settlement, verifier, and base counters',
+    { settlement, baseNoirCounter: noir },
   );
 } finally {
   await az.wallet.stop();

@@ -4,14 +4,15 @@ import { BatchCall, Contract } from '@aztec-labs/aztec.js/contracts';
 import { APP_MAX_CALLS } from '@aztec-labs/entrypoints/encoding';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
-import { encodeAbiParameters, type Hex, keccak256, slice } from 'viem';
+import { encodeAbiParameters, getAddress, padHex, type Hex, keccak256, slice } from 'viem';
 import { type AztecSession, checkpointWait } from './aztec.ts';
 import { submitStaticRead } from './static-read.ts';
 import { deployer, ethereum, evmWallet, settlementABI, user } from './ethereum.ts';
 import { artifact, has, read, root, save } from './state.ts';
 import { awaitOutcome, existingOperation, newId } from './operations.ts';
+import { discover, type OuterCall } from './discovery.ts';
 import { routeCallback } from './settled-request.ts';
-import { callFields, hexBytes, pack, pair, type Route, unpack } from './custom-codec.ts';
+import { callFields, hexBytes, noirAddress, pack, pair, type Route, unpack } from './custom-codec.ts';
 
 const routerArtifact = () =>
   loadContractArtifact(JSON.parse(readFileSync(
@@ -20,7 +21,7 @@ const routerArtifact = () =>
   )));
 
 export async function enableCustom(az: AztecSession) {
-  if (![1, 2, 3].includes(read('network').customProtocolVersion)) {
+  if (![1, 2, 3, 4].includes(read('network').customProtocolVersion)) {
     throw Error(
       'This network predates custom routing. Start a fresh network with EEZ_RUN_DIR=.state/custom make eez-up',
     );
@@ -59,6 +60,26 @@ export async function registerPair(az: AztecSession, noir: string, evm: string) 
   return { noirApp, evmApp, proxy: await proxyFor(noirApp), router: read('custom').router };
 }
 
+export async function registerProxy(az: AztecSession, noir: string) {
+  requireDiscovery();
+  const noirApp = noirAddress(noir);
+  const address = AztecAddress.fromStringUnsafe(noirApp);
+  if (!await az.node.getContract(address)) throw Error('No public Noir contract instance on this network');
+  const proxy = await proxyFor(noirApp);
+  const rpc = ethereum();
+  if (await rpc.readContract({ ...composer(), functionName: 'noirForProxy', args: [proxy] }) !== noirApp) {
+    const hash = await evmWallet().writeContract({ ...composer(), functionName: 'registerProxy', args: [noirApp] });
+    if ((await rpc.waitForTransactionReceipt({ hash })).status !== 'success') throw Error('Proxy registration reverted');
+  }
+  return { noirApp, proxy };
+}
+
+export function requireDiscovery() {
+  if (!(read('network').customProtocolVersion >= 4)) {
+    throw Error('Automatic discovery needs a version 4 network. Set EEZ_RUN_DIR to a new directory, export it, and run make eez-up');
+  }
+}
+
 function virtualAddress(noirApp: Hex) {
   return slice(keccak256(encodeAbiParameters([{ type: 'bytes32' }], [noirApp])), 12);
 }
@@ -85,7 +106,7 @@ export type CustomRequest = {
 
 export type BatchRequest = { id?: Hex; calls: Omit<CustomRequest, 'id'>[] };
 
-function operationId(value?: Hex) {
+export function operationId(value?: Hex) {
   const id = value ?? newId();
   if (!/^0x[0-9a-f]{64}$/.test(id) || BigInt(id) === 0n || BigInt(id) >= 1n << 240n) {
     throw Error('Expected a nonzero operation ID of at most 240 bits, left padded to 32 bytes');
@@ -143,7 +164,7 @@ export async function customCall(az: AztecSession, request: CustomRequest | Batc
   const { selector, args } = callFields(data);
   const packedExtra = pack(extra);
   const rpc = ethereum();
-  const existing = await existingOperation(az, id, identity);
+  const existing = await existingOperation(az, id, identity, request.id !== undefined);
   if (existing.receipt) return existing.receipt;
   let intent = existing.intent;
   const router = await customRouter(az);
@@ -215,16 +236,62 @@ export async function customCall(az: AztecSession, request: CustomRequest | Batc
   return await awaitOutcome(az, id);
 }
 
-async function quoteEthereum(calls: Call[]) {
+export async function quoteEthereum(calls: (Pick<Call, 'noirApp' | 'evmApp' | 'data'> & { isStatic?: boolean })[], blockNumber?: bigint) {
   const rpc = ethereum();
   const preview = await rpc.readContract({
     address: read('deployment').registry, abi: artifact('LocalRegistry').abi, functionName: 'batchPreview',
   });
   const { result } = await rpc.simulateContract({
-    address: preview, abi: artifact('LocalBatchPreview').abi, functionName: 'quote', account: deployer.address,
+    address: preview, abi: artifact('LocalBatchPreview').abi, functionName: 'quote', account: deployer.address, blockNumber,
     args: [calls.map(c => ({ source: virtualAddress(c.noirApp), target: c.evmApp, data: c.data, isStatic: !!c.isStatic }))],
   });
   return result;
+}
+
+type Router = Awaited<ReturnType<typeof customRouter>>;
+type Incoming = Pick<Route, 'noirApp' | 'evmApp' | 'data'> & { isStatic?: boolean };
+
+function incomingBatch(az: AztecSession, router: Router, id: Hex, calls: Incoming[]) {
+  const staticOnly = calls.every(call => call.isStatic);
+  return new BatchCall(az.wallet, calls.map(call => {
+    const { selector, args } = callFields(call.data);
+    const params = [AztecAddress.fromStringUnsafe(call.noirApp), BigInt(call.evmApp), selector, args];
+    if (staticOnly) return router.methods.read_aztec(...params);
+    return router.methods[call.isStatic ? 'observe' : 'deliver'](BigInt(id), ...params);
+  }));
+}
+
+export async function compose(az: AztecSession, outer: OuterCall, operation?: Hex) {
+  requireDiscovery();
+  const id = operationId(operation);
+  const request = { to: getAddress(outer.to), data: hexBytes(outer.data, 'outer calldata') };
+  const existing = await existingOperation(az, id, request, operation !== undefined);
+  if (existing.receipt) return existing.receipt;
+  const router = await customRouter(az);
+  let intent = existing.intent;
+  if (!intent) {
+    const before = await az.node.getBlock('proposed');
+    const calls = await discover(request, async steps => {
+      const simulation = await incomingBatch(az, router, id, steps).simulate({ from: az.operator });
+      return simulation.result.map((row: {result: bigint[]}) => unpack(row.result));
+    });
+    if (!before || !(await az.node.getBlock('proposed'))?.hash.equals(before.hash)) {
+      throw Error('Aztec state changed during discovery. Retry the outer call');
+    }
+    const staticOnly = calls.every(call => call.isStatic);
+    const userSignature = staticOnly ? '0x' : await user.sign({ hash: await ethereum().readContract({
+      ...composer(), functionName: 'composedIntentHash', args: [id, padHex(request.to, { size: 32 }), calls],
+    }) });
+    intent = { id, request, outer: request.to, calls, fromEthereum: true, result: 0, failAfterReturn: false, userSignature,
+      readAnchor: staticOnly ? { id, checkpoint: before.checkpointNumber, archive: before.archive.root.toString() } : undefined };
+    save('intent-' + id, intent);
+  }
+  if (intent.readAnchor) {
+    return submitStaticRead({ ...intent.readAnchor, checkpoint: BigInt(intent.readAnchor.checkpoint) }, intent.calls, request.to);
+  }
+  const batch = incomingBatch(az, router, id, intent.calls.map((leg: BatchLeg) => ({ ...leg.route, isStatic: leg.isStatic })));
+  await az.signAndSubmit(id, () => batch.send({ from: az.operator, wait: 'NO_WAIT' }));
+  return await awaitOutcome(az, id);
 }
 
 async function customBatch(az: AztecSession, request: BatchRequest) {
@@ -240,16 +307,14 @@ async function customBatch(az: AztecSession, request: BatchRequest) {
   const { fromEthereum } = calls[0];
   if (calls.some(c => c.fromEthereum !== fromEthereum)) throw Error('A batch must have one originating chain');
   const staticOnly = fromEthereum && calls.every(c => c.isStatic);
-  const existing = await existingOperation(az, id, calls);
+  const existing = await existingOperation(az, id, calls, request.id !== undefined);
   if (existing.receipt) return existing.receipt;
   let intent = existing.intent;
   const rpc = ethereum();
   const router = await customRouter(az);
-  const interactions = (results: Hex[]) => new BatchCall(az.wallet, calls.map((c, i) => {
+  const interactions = (results: Hex[]) => fromEthereum ? incomingBatch(az, router, id, calls) : new BatchCall(az.wallet, calls.map((c, i) => {
     const { selector, args } = callFields(c.data);
     const params = [AztecAddress.fromStringUnsafe(c.noirApp), BigInt(c.evmApp), selector, args];
-    if (staticOnly) return router.methods.read_aztec(...params);
-    if (fromEthereum) return router.methods[c.isStatic ? 'observe' : 'deliver'](BigInt(id), ...params);
     return router.methods[c.isStatic ? 'start_static' : 'start'](BigInt(id), ...params, pack(c.extra), pack(results[i]));
   }));
   if (!intent) {

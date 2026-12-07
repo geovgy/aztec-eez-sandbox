@@ -3,6 +3,7 @@ use aztec::macros::aztec;
 #[aztec]
 pub contract PriceBook {
     use eez_router::EEZRouter;
+    use ethereum_proxy::EthereumProxy;
     use aztec::{
         macros::{functions::{external, initializer, view}, storage::storage},
         protocol::address::AztecAddress,
@@ -12,13 +13,15 @@ pub contract PriceBook {
     struct Storage<Context> {
         router: PublicMutable<AztecAddress, Context>,
         peer: PublicMutable<Field, Context>,
+        ethereum_proxy: PublicMutable<AztecAddress, Context>,
         last: PublicMutable<Field, Context>,
     }
     #[external("public")]
     #[initializer]
-    fn constructor(router: AztecAddress, peer: Field) {
+    fn constructor(router: AztecAddress, peer: Field, ethereum_proxy: AztecAddress) {
         self.storage.router.write(router);
         self.storage.peer.write(peer);
+        self.storage.ethereum_proxy.write(ethereum_proxy);
     }
 
     // Implements price(uint256) for inputs that fit in a u64.
@@ -61,6 +64,21 @@ pub contract PriceBook {
         assert((result[0] == 32) & (result[1] == 0), "bad price");
         self.storage.last.write(result[2]);
         assert((selector == 0x053f14da) | (extra[0] == 0), "late application revert");
+    }
+
+    // A normal Noir entry point. The second calldata depends on the actual
+    // Ethereum getter result. Both calls use the proxy stored at deployment.
+    #[external("public")]
+    fn buy_on_ethereum(ceiling: Field) {
+        let proxy = self.storage.ethereum_proxy.read();
+        let previous = self.call(EthereumProxy::at(proxy).static_call_ethereum(0x053f14da, [0; 17]));
+        assert((previous[0] == 32) & (previous[1] == 0), "bad Ethereum getter");
+        let mut args = [0; 17];
+        args[0] = 32;
+        args[2] = previous[2] + 1;
+        let price = self.call(EthereumProxy::at(proxy).call_ethereum(0x26a49e37, args));
+        assert((price[0] == 32) & (price[1] == 0) & ((price[2] as u128) <= (ceiling as u128)), "above ceiling");
+        self.storage.last.write(price[2]);
     }
 
     #[external("public")]

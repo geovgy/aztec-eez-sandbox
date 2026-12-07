@@ -8,7 +8,7 @@ const contracts = {
   ECDSAProofSystem: [],
   TransparentUpgradeableProxy: [],
   LocalComposer: [
-    'proofDigest',
+    'proofDigest', 'registerProxy', 'noirForProxy', 'settleComposed', 'composedProofDigest', 'composedIntentHash',
     'customProofDigest', 'registerPair', 'registered', 'customIntentHash', 'settleCustom', 'CustomSettled',
     'staticCallProofDigest', 'settleStaticCall', 'staticReadProofDigest', 'settleStaticRead', 'StaticReadSettled',
     'batchProofDigest', 'batchIntentHash', 'settleBatch', 'BatchSettled', 'StaticBatchSettled',
@@ -21,7 +21,7 @@ const contracts = {
     'caller',
   ],
   LocalCounter: ['value', 'increment'],
-  LocalCaller: ['stored'],
+  LocalCaller: ['stored', 'incrementAztec'],
   SwapVault: ['tokenA', 'tokenB', 'pool', 'bindProxy', 'swap'],
   SwapPool: ['quote', 'swap'],
 };

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.34;
+
+import {EEZ, ProofSystemBatchPerVerificationEntries} from "eez/src/EEZ.sol";
+import {ExecutionEntry, RollupUpdate, L2ToL1Call, StaticExecutionEntry, ExpectedRootPerRollup} from "eez/src/interfaces/IEEZ.sol";
+import {
+    RollingHashBuilder,
+    immediateSingleRollupBatch,
+    noStaticEntries,
+    crossChainCallHash
+} from "eez/script/e2e/scenarios/shared/E2EHelpers.sol";
+
+interface ILocalRoutes {
+    function registered(bytes32 app, address peer) external view returns (bool);
+    function noirForProxy(address proxy) external view returns (bytes32);
+}
+
+abstract contract LocalRoutes {
+    uint64 public immutable rid;
+    constructor(uint64 rollupId) { rid = rollupId; }
+
+    struct Operation {
+        bytes32 id;
+        bool fromEthereum;
+        bool failAfterReturn;
+        uint32 result;
+        bytes32 aztecTx;
+        uint256 checkpoint;
+        bytes32 parentArchive;
+        bytes32 archive;
+        bytes32 previousEEZRoot;
+    }
+
+    struct Route {
+        bytes32 noirApp;
+        address evmApp;
+        bytes data;
+        bytes result;
+        bytes callback;
+    }
+    struct StaticRead {
+        bytes32 id;
+        uint256 checkpoint;
+        bytes32 archive;
+    }
+
+    struct BatchLeg {
+        Route route;
+        bool isStatic;
+    }
+
+    function virtualAddress(bytes32 noirApp) public pure returns (address) {
+        return address(uint160(uint256(keccak256(abi.encode(noirApp)))));
+    }
+
+    function transition(bytes32 previous, bytes32 archive) internal view returns (ExecutionEntry memory entry) {
+        entry.rollupUpdates = new RollupUpdate[](1);
+        entry.rollupUpdates[0] = RollupUpdate({rollupId: rid, etherDelta: 0, currentRoot: previous, newRoot: archive});
+        entry.destinationRollupId = rid;
+        entry.success = true;
+    }
+
+    function staticRow(bytes32 root, Route calldata route) internal view returns (StaticExecutionEntry memory row) {
+        row.expectedRoots = new ExpectedRootPerRollup[](1);
+        row.expectedRoots[0] = ExpectedRootPerRollup(rid, root);
+        row.proxyEntryHash = crossChainCallHash(true, route.evmApp, 0, virtualAddress(route.noirApp), rid, 0, route.data);
+        row.destinationRollupId = rid;
+        row.success = true;
+        row.returnData = route.result;
+    }
+}
+
+contract LocalBatchBuilder is LocalRoutes {
+    EEZ immutable registry;
+    address immutable verifier;
+    ILocalRoutes immutable composer;
+
+    constructor(EEZ e, address proofSystem, uint64 rollupId) LocalRoutes(rollupId) {
+        registry = e;
+        verifier = proofSystem;
+        composer = ILocalRoutes(msg.sender);
+    }
+
+    function assemble(Operation calldata op, BatchLeg[] calldata calls, bytes32 outer)
+        external view returns (ProofSystemBatchPerVerificationEntries memory b, bytes32[] memory afterCall)
+    {
+        uint256 n = calls.length;
+        require(n > 0, "empty batch");
+        require(outer != bytes32(0) || !op.fromEthereum || calls[0].route.callback.length >= 4, "missing batch callback");
+        uint256 writes;
+        for (uint256 i; i < n; i++) {
+            Route calldata route = calls[i].route;
+            require(route.data.length >= 4 && route.data.length <= 260 && route.result.length <= 256, "invalid EEZ payload");
+            if (outer == bytes32(0)) require(composer.registered(route.noirApp, route.evmApp), "pair not registered");
+            else {
+                require(i == 0 || route.callback.length == 0, "invalid discovered call");
+                if (op.fromEthereum) {
+                    require(uint256(outer) <= type(uint160).max, "invalid Ethereum address");
+                    address proxy = registry.computeCrossChainProxyAddress(virtualAddress(route.noirApp), rid);
+                    require(composer.noirForProxy(proxy) == route.noirApp && route.noirApp != 0, "unknown proxy");
+                } else {
+                    require(route.evmApp.code.length != 0 && route.noirApp != 0, "invalid destination");
+                }
+            }
+            if (!calls[i].isStatic) ++writes;
+        }
+        uint256 count = op.fromEthereum ? writes : 1;
+        ExecutionEntry[] memory entries = new ExecutionEntry[](count);
+        StaticExecutionEntry[] memory statics = new StaticExecutionEntry[](op.fromEthereum ? n - writes : 0);
+        afterCall = new bytes32[](n);
+        bytes32 current = op.previousEEZRoot;
+        if (op.fromEthereum) {
+            uint256 w;
+            uint256 r;
+            for (uint256 i; i < n; i++) {
+                Route calldata route = calls[i].route;
+                if (calls[i].isStatic) {
+                    StaticExecutionEntry memory row = staticRow(current, route);
+                    for (uint256 j; j < r; ++j) {
+                        if (statics[j].proxyEntryHash == row.proxyEntryHash && statics[j].expectedRoots[0].root == current) {
+                            require(keccak256(statics[j].returnData) == keccak256(row.returnData), "ambiguous static result");
+                        }
+                    }
+                    statics[r++] = row;
+                } else {
+                    // Inside one native transaction there is only one final archive. Bind
+                    // intermediate EEZ states to the ordered, attested transaction prefix.
+                    bytes32 next = w + 1 == writes ? op.archive :
+                        keccak256(abi.encode(address(composer), current, op.id, op.aztecTx, i, route));
+                    ExecutionEntry memory e = transition(current, next);
+                    e.proxyEntryHash = crossChainCallHash(false, route.evmApp, 0, virtualAddress(route.noirApp), rid, 0, route.data);
+                    e.rollingHash = RollingHashBuilder.entryBegin(e.rollupUpdates, e.proxyEntryHash);
+                    e.returnData = route.result;
+                    entries[w++] = e;
+                    current = next;
+                }
+                afterCall[i] = current;
+            }
+        } else {
+            ExecutionEntry memory e = transition(current, op.archive);
+            e.l2ToL1Calls = new L2ToL1Call[](n);
+            bytes32 h = RollingHashBuilder.entryBegin(e.rollupUpdates, bytes32(0));
+            for (uint256 i; i < n; i++) {
+                Route calldata route = calls[i].route;
+                address source = virtualAddress(route.noirApp);
+                e.l2ToL1Calls[i] = L2ToL1Call({gas: 0, revertNextNCalls: 0, isStatic: calls[i].isStatic,
+                    sourceAddress: source, sourceRollupId: rid, targetAddress: route.evmApp, value: 0, data: route.data});
+                h = RollingHashBuilder.appendCallBegin(h, crossChainCallHash(calls[i].isStatic, source, rid, route.evmApp, 0, 0, route.data));
+                h = RollingHashBuilder.appendCallEnd(h, true, route.result);
+            }
+            e.rollingHash = h;
+            entries[0] = e;
+        }
+        b = immediateSingleRollupBatch(verifier, rid, entries, statics);
+        b.immediateEntryCount = count;
+        if (count > 0) b.immediateStaticEntryCount = statics.length;
+        b.expectedRootPerRollup = new ExpectedRootPerRollup[](1);
+        b.expectedRootPerRollup[0] = ExpectedRootPerRollup(rid, op.previousEEZRoot);
+        b.callData = outer == bytes32(0) ? abi.encode(block.chainid, address(composer), op, calls)
+            : abi.encode(block.chainid, address(composer), op, outer, calls);
+        b.bindMsgSenderInPublicInput = true;
+    }
+
+    function buildBatch(
+        Operation calldata op,
+        address aztecPeer,
+        address evmPeer,
+        bytes memory data,
+        bytes memory result,
+        bool isStatic,
+        bytes memory context
+    ) external view returns (ProofSystemBatchPerVerificationEntries memory b) {
+        ExecutionEntry[] memory entries = new ExecutionEntry[](1);
+        ExecutionEntry memory entry = transition(op.previousEEZRoot, op.archive);
+        if (op.fromEthereum) {
+            entry.proxyEntryHash = crossChainCallHash(false, evmPeer, 0, aztecPeer, rid, 0, data);
+            entry.rollingHash = RollingHashBuilder.entryBegin(entry.rollupUpdates, entry.proxyEntryHash);
+            entry.returnData = result;
+        } else {
+            entry.l2ToL1Calls = new L2ToL1Call[](1);
+            entry.l2ToL1Calls[0] = L2ToL1Call({
+                gas: 0,
+                revertNextNCalls: 0,
+                isStatic: isStatic,
+                sourceAddress: aztecPeer,
+                sourceRollupId: rid,
+                targetAddress: evmPeer,
+                value: 0,
+                data: data
+            });
+            bytes32 h = RollingHashBuilder.entryBegin(entry.rollupUpdates, 0);
+            h = RollingHashBuilder.appendCallBegin(h, crossChainCallHash(isStatic, aztecPeer, rid, evmPeer, 0, 0, data));
+            entry.rollingHash = RollingHashBuilder.appendCallEnd(h, true, result);
+        }
+        entries[0] = entry;
+        b = immediateSingleRollupBatch(verifier, rid, entries, noStaticEntries());
+        b.callData = context;
+        b.immediateEntryCount = 1;
+        b.bindMsgSenderInPublicInput = true;
+    }
+
+}

@@ -16,11 +16,16 @@ export function hexBytes(value: unknown, name: string): Hex {
   return value.toLowerCase() as Hex;
 }
 
-export function pair(noir: unknown, evm: unknown) {
+export function noirAddress(noir: unknown) {
   const noirApp = hexBytes(noir, 'noirApp');
   if (noirApp.length !== 66 || BigInt(noirApp) === 0n || BigInt(noirApp) >= Fr.MODULUS) {
     throw Error('Expected a nonzero canonical Aztec address');
   }
+  return noirApp;
+}
+
+export function pair(noir: unknown, evm: unknown) {
+  const noirApp = noirAddress(noir);
   if (typeof evm !== 'string' || !isAddress(evm)) {
     throw Error('Expected an Ethereum address');
   }
