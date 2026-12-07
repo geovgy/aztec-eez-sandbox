@@ -33,8 +33,7 @@ contract LocalBatchPreview {
         results = new bytes[](calls.length);
         for (uint256 i; i < calls.length; ++i) {
             Call calldata c = calls[i];
-            address proxy = EEZ(registry).computeCrossChainProxyAddress(c.source, 1);
-            require(proxy.code.length != 0, "missing proxy");
+            address proxy = EEZ(registry).getOrCreateCrossChainProxy(c.source, 1);
             bytes memory data = abi.encodeCall(ICrossChainProxy.executeOnBehalf, (c.target, 0, c.data));
             (bool success, bytes memory result) = c.isStatic ? proxy.staticcall(data) : proxy.call(data);
             if (!success) revert CallFailed(i, result);

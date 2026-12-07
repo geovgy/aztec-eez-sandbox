@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'HELP'
+Usage:
+  ./eez register REMOTE_ADDRESS
+  ./eez compose [--chain ethereum|aztec] [--id ID] TARGET 'fn(types)' [ARGS...]
+  ./eez compose [--chain ethereum|aztec] [--id ID] TARGET 0xCALLDATA
+
+Register a remote contract once to get its proxy on the calling chain.
+Compose takes the application's outer call and discovers its proxy calls in order.
+--chain selects where TARGET executes. For a pair name it selects that side of the pair.
+Without --chain, a 20-byte address or a name starts on Ethereum and a 32-byte address starts on Aztec.
+  ./eez compose --chain ethereum books 'buy(uint256,uint256)' 7 21
+  ./eez compose --chain aztec books 'buy_on_ethereum(Field)' 400
+For a multicall, pass the outer contract's multicall method and arguments once.
+The receipt lists the discovered proxy results in execution order.
+
+Compatibility commands for explicit routes:
+  ./eez register NAME NOIR_ADDRESS EVM_ADDRESS
+  ./eez to-ethereum [--id ID] [--static] [--extra HEX] NAME 'fn(types)' [ARGS...]
+  ./eez to-aztec [--id ID] [--static] NAME 'fn(types)' [ARGS...] --callback 'fn(types)' [ARGS...]
+
+Use @proxy in a callback argument for the named pair's proxy address.
+Append --then followed by another call on the same destination chain to submit one ordered batch.
+Start the sandbox with make eez-up, or run make pricebook-deploy to try the named pair "books".
+HELP
+}
+
+case "${1:-}" in
+  ''|-h|--help) usage; exit 0 ;;
+  register)
+    if [[ $# == 2 ]]; then set -- register-proxy "$2"
+    elif [[ $# != 4 ]]; then usage >&2; exit 2
+    fi ;;
+  compose|to-ethereum|to-aztec) if [[ $# -lt 3 ]]; then usage >&2; exit 2; fi ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+cd "$(dirname "$0")"
+run_dir=${EEZ_RUN_DIR:-"$PWD/.state"}
+active=${EEZ_STATE:-"$run_dir/active"}
+if [[ ! -f "$active/deployment.json" || ( "$1" != compose && ! -f "$active/custom.json" ) ]]; then
+  echo "Start the local EEZ router with make eez-up first." >&2
+  exit 1
+fi
+release="${AZTEC_HOME:-$HOME/.aztec}/versions/6.0.0"
+export PATH="$release/internal-bin:$release/bin:$PATH"
+export LOG_LEVEL=${LOG_LEVEL:-silent} RAYON_NUM_THREADS=${RAYON_NUM_THREADS:-1} UV_THREADPOOL_SIZE=${UV_THREADPOOL_SIZE:-2}
+exec flock "$run_dir/operation.lock" node src/custom-cli.ts "$@"

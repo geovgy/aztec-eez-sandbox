@@ -1,8 +1,9 @@
 // Request identity for retries whose intent file is missing. Read the inputs of
 // the settlement that actually mined, including calls inside the native publisher's multicall.
-import { decodeFunctionData, keccak256, multicall3Abi, toFunctionSelector, type Hex } from 'viem';
+import { decodeFunctionData, keccak256, multicall3Abi, padHex, toFunctionSelector, type Hex } from 'viem';
 import { Tx, TxHash } from '@aztec-labs/stdlib/tx';
 import { computeCalldataHash } from '@aztec-labs/stdlib/hash';
+import type { OuterCall } from './discovery.ts';
 import type { AztecSession } from './aztec.ts';
 import { multicall, settlementABI } from './ethereum.ts';
 import { has, read } from './state.ts';
@@ -13,7 +14,7 @@ export type CustomIdentity = Pick<Route, 'noirApp' | 'evmApp' | 'data' | 'callba
   extra: Hex;
   isStatic?: boolean;
 };
-export type RequestIdentity = CustomIdentity | CustomIdentity[] | { fromEthereum: boolean; failAfterReturn: boolean };
+export type RequestIdentity = OuterCall | CustomIdentity | CustomIdentity[] | { fromEthereum: boolean; failAfterReturn: boolean };
 const aggregateABI = multicall3Abi.filter(entry => entry.name === 'aggregate3');
 
 // Callback bytes are executed only on Ethereum-origin routes. On Aztec-origin
@@ -38,6 +39,7 @@ function settlementMethod(input: Hex) {
     case 'settleStaticCall':
     case 'settleStaticRead':
     case 'settleBatch':
+    case 'settleComposed':
       return method;
   }
 }
@@ -71,6 +73,13 @@ export async function verifyRequestInput(
     .filter(m => m !== undefined && m.args[0].id === id);
   const method = methods[0];
   if (!method || methods.length !== 1) throw Error('Missing or ambiguous settlement calldata for ' + id);
+  if ('to' in request) {
+    if (method.functionName !== 'settleComposed' || method.args[1] !== padHex(request.to.toLowerCase() as Hex, { size: 32 }) ||
+        method.args[0].fromEthereum !== (request.to.length === 42) ||
+        method.args[2][0]?.route.callback !== request.data) throw Error('Operation ID conflict');
+    return;
+  }
+  if (method.functionName === 'settleComposed') throw Error('Operation ID conflict');
   if ('failAfterReturn' in request) {
     if (method.functionName !== 'settle' || method.args[0].fromEthereum !== request.fromEthereum ||
       method.args[0].failAfterReturn !== request.failAfterReturn) throw Error('Operation ID conflict');

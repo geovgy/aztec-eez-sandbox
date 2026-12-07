@@ -6,13 +6,15 @@ import { publishContractClass, publishInstance } from '@aztec-labs/aztec.js/depl
 import { TokenContract } from '@aztec-labs/noir-contracts.js/Token';
 import { AuthRegistryArtifact, getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry';
 import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
-import { encodeFunctionData, erc20Abi, getContract, type Hex } from 'viem';
+import { erc20Abi, getContract, type Hex } from 'viem';
 import { aztec, checkpointWait } from '../../src/aztec.ts';
-import { customCall, registerPair, type CustomRequest } from '../../src/custom.ts';
+import { composeAztec, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
+import { registerProxy, requireDiscovery } from '../../src/custom.ts';
 import { ethereum, evmWallet } from '../../src/ethereum.ts';
 import { newId } from '../../src/operations.ts';
-import { artifact, has, read, save } from '../../src/state.ts';
+import { artifact, has, save } from '../../src/state.ts';
 
+requireDiscovery();
 const az = await aztec();
 try {
   const { wallet, user: alice, operator } = az;
@@ -49,11 +51,12 @@ try {
   const appArtifact = loadContractArtifact(JSON.parse(readFileSync(
     new URL('./noir/target/eez_swap-TokenSwap.json', import.meta.url), 'utf8',
   )));
+  const target = await registerEthereumProxy(az, vault.address);
   const { contract: app } = await Contract.deploy(wallet, appArtifact, [
-    read('custom').router, BigInt(vault.address), alice, tokenA.address, tokenB.address,
+    target.router, target.proxy, alice, tokenA.address, tokenB.address,
   ]).send(adminTx);
-  const pair = await registerPair(az, app.address.toString(), vault.address);
-  await mined(await vault.write.bindProxy([pair.proxy]));
+  const remote = await registerProxy(az, app.address.toString());
+  await mined(await vault.write.bindProxy([remote.proxy]));
   await tokenA.methods.mint_to_private(alice, 100n).send(adminTx);
   await new BatchCall(wallet, [
     tokenA.methods.set_minter(operator, false),
@@ -77,12 +80,14 @@ try {
   const amount = 30n;
   const staleId = newId();
   const swapId = newId();
-  const burnApproval = (id: Hex) => SetPublicAuthwitContractInteraction.create(wallet, alice, {
-    caller: app.address, action: tokenA.methods.burn_public(alice, amount, BigInt(id)),
+  const nextNonce = async () => BigInt((await app.methods.next_burn_nonce().simulate({ from: alice })).result);
+  const nonce = await nextNonce();
+  const burnApproval = await SetPublicAuthwitContractInteraction.create(wallet, alice, {
+    caller: app.address, action: tokenA.methods.burn_public(alice, amount, nonce),
   }, true);
   await new BatchCall(wallet, [
     tokenA.methods.transfer_to_public(alice, alice, amount, 0),
-    await burnApproval(staleId), await burnApproval(swapId),
+    burnApproval,
   ]).send(aliceTx);
   const unshielded = await state();
   assert.deepEqual(unshielded, {
@@ -91,48 +96,46 @@ try {
   });
   console.log('Unshielded 30 A from Alice’s private balance', unshielded);
 
-  function request(id: Hex, minimumOut: bigint): CustomRequest {
-    return {
-      id, direction: 'aztec-to-ethereum', noirApp: pair.noirApp, evmApp: vault.address,
-      data: encodeFunctionData({ abi: vault.abi, functionName: 'swap', args: [amount, minimumOut] }),
-    };
-  }
+  const swap = (minimumOut: bigint) => noirCalldata('swap(u128,u128)', [amount.toString(), minimumOut.toString()]);
 
   // Another trader changes the actual pool price after the composer quotes but before settlement.
   const firstQuote = await pool.read.quote([amount]);
   assert.equal(firstQuote, 58n);
   await mined(await ercA.write.approve([pool.address, 100n]));
   const checkpoint = await az.node.getCheckpointNumber();
-  const failed = await customCall({
+  const failed = await composeAztec({
     ...az,
     async signAndSubmit(id, submit) {
       await mined(await pool.write.swap([100n, 181n]));
       assert.equal(await pool.read.quote([amount]), 48n);
-      await assert.rejects(vault.simulate.swap([amount, firstQuote], { account: pair.proxy }), /minimum output/);
+      await assert.rejects(vault.simulate.swap([amount, firstQuote], { account: remote.proxy }), /minimum output/);
       return az.signAndSubmit(id, submit);
     },
-  }, request(staleId, firstQuote));
+  }, remote.noirApp, await swap(firstQuote), staleId);
   assert.equal(failed.status, 'reverted');
   assert.ok(has('attempt-' + staleId), 'the publisher must have attempted the quoted settlement');
   assert.equal(await az.node.getCheckpointNumber(), checkpoint);
+  assert.equal(await nextNonce(), nonce);
   assert.deepEqual(await state(), {
     a: { ...unshielded.a, reserve: 1100n }, b: { ...unshielded.b, reserve: 1819n },
   });
   console.log('PASS the swap requiring', firstQuote.toString(), 'B reverted. Alice retained 30 public A.');
 
   const freshQuote = await pool.read.quote([amount]);
-  const swapRequest = request(swapId, freshQuote);
-  const receipt = await customCall(az, swapRequest);
+  const swapRequest = { to: remote.noirApp, data: await swap(freshQuote), id: swapId };
+  const receipt = await composeAztec(az, swapRequest.to, swapRequest.data, swapId);
   assert.equal(receipt.status, 'settled');
-  const output = BigInt(receipt.result);
+  assert.equal(receipt.results.length, 1);
+  const output = BigInt(receipt.results[0]);
   assert.equal(output, freshQuote);
   const swapped = await state();
+  assert.equal(await nextNonce(), nonce + 1n);
   assert.deepEqual(swapped, {
     a: { private: 70n, public: 0n, backing: 70n, reserve: 1130n },
     b: { private: 0n, public: output, backing: output, reserve: 1819n - output },
   });
-  assert.deepEqual(await customCall(az, swapRequest), receipt);
-  console.log('Swapped 30 A for', output.toString(), 'B through EEZ', receipt);
+  assert.deepEqual(await composeAztec(az, swapRequest.to, swapRequest.data, swapId), receipt);
+  console.log('Aztec -> Ethereum, swapped 30 A for', output.toString(), 'B through EEZ', receipt);
 
   await tokenB.methods.transfer_to_private(alice, output).send(aliceTx);
   assert.deepEqual(await state(), { ...swapped, b: { ...swapped.b, public: 0n, private: output } });
@@ -146,11 +149,12 @@ try {
 
   const deploymentFile = 'swap-deployment-' + swapId;
   save(deploymentFile, {
-    ...pair, pool: pool.address, ercA: ercA.address, ercB: ercB.address,
+    ...remote, evmApp: vault.address, vaultProxy: target.proxy, router: target.router, pool: pool.address, ercA: ercA.address, ercB: ercB.address,
     tokenA: tokenA.address.toString(), tokenB: tokenB.address.toString(), alice: alice.toString(),
   });
   save('swap-request', swapRequest);
-  console.log('Saved swap-request.json and', deploymentFile + '.json in the active directory');
+  console.log('Retrieve the settled swap receipt with');
+  console.log(`./eez compose --chain aztec --id ${swapId} ${remote.noirApp} 'swap(u128,u128)' ${amount} ${freshQuote}`);
 } finally {
   await az.wallet.stop();
 }

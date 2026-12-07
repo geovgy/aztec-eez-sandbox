@@ -19,12 +19,15 @@ help:
 	  'make network-up' 'Start the local network' \
 	  'make network-down' 'Stop the local network' \
 	  'make eez-up' 'Start the network and deploy the EEZ router' \
-	  'make eez-register REQUEST=pair.json' 'Register a contract pair' \
-	  'make eez-call REQUEST=request.json' 'Submit an EEZ request' \
+	  'make pricebook-deploy' 'Deploy the price books and bind their EEZ proxies' \
+	  './eez compose --chain CHAIN ...' 'Call an application on ethereum or aztec (see ./eez --help)' \
 	  'make counter-demo' 'Run the cross-chain counter demo' \
 	  'make pricebook-demo' 'Run the price-book demo' \
 	  'make swap-demo' 'Run the token swap demo' \
+	  'make eez-register REQUEST=pair.json' 'Register an explicit-route pair from JSON' \
+	  'make eez-call REQUEST=request.json' 'Submit a saved request' \
 	  'make test-e2e' 'Run the sandbox end-to-end tests' \
+	  'make test-routes' 'Test discovery, explicit routes and receipt recovery' \
 	  'make eez-reference' 'Run the upstream EEZ scenarios'
 
 bootstrap:
@@ -45,7 +48,8 @@ eez-reference: bootstrap
 network-up: build
 	bash scripts/network.sh up
 
-counter-demo: network-up
+counter-demo: eez-up
+	cd examples/counter/noir && aztec compile
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/demo.ts
 
 test-e2e: network-up
@@ -54,22 +58,32 @@ test-e2e: network-up
 network-down:
 	bash scripts/network.sh down
 
-.PHONY: eez-up eez-register eez-call pricebook-demo swap-demo
+.PHONY: eez-up eez-register eez-call pricebook-build pricebook-deploy pricebook-demo test-routes swap-demo
 eez-up: network-up
 	cd custom-router && aztec compile
+	cd discovery-router && aztec compile
+	cd ethereum-proxy && aztec compile
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts up
 
 eez-register:
-	$(if $(strip $(REQUEST)),,$(error Run make eez-register REQUEST=pair.json))
+	$(if $(strip $(REQUEST)),,$(error Use ./eez register REMOTE_ADDRESS or make eez-register REQUEST=pair.json))
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts register "$$REQUEST"
 
 eez-call:
-	$(if $(strip $(REQUEST)),,$(error Run make eez-call REQUEST=request.json))
+	$(if $(strip $(REQUEST)),,$(error See ./eez --help to call by name or use make eez-call REQUEST=request.json))
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts call "$$REQUEST"
 
-pricebook-demo: eez-up
+pricebook-build: eez-up
 	cd examples/custom/noir && aztec compile
+
+pricebook-deploy: pricebook-build
+	flock "$(EEZ_RUN_DIR)/operation.lock" node examples/custom/deploy.ts
+
+pricebook-demo: pricebook-build
 	flock "$(EEZ_RUN_DIR)/operation.lock" node examples/custom/demo.ts
+
+test-routes: pricebook-build
+	flock "$(EEZ_RUN_DIR)/operation.lock" node examples/custom/test-routes.ts
 
 swap-demo: eez-up
 	cd examples/swap/noir && aztec compile

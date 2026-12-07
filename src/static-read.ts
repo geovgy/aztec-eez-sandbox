@@ -1,5 +1,5 @@
-import { decodeFunctionData, encodeFunctionData, getAbiItem, keccak256, type Hex, TransactionNotFoundError, zeroHash } from 'viem';
-import { ethereum, evmWallet, nativeABI, settlementABI, signer, user } from './ethereum.ts';
+import { decodeFunctionData, encodeFunctionData, getAbiItem, keccak256, type Address, type Hex, TransactionNotFoundError, zeroHash } from 'viem';
+import { ethereum, evmWallet, nativeABI, settlementABI, signedBatchCalldata, signer, user } from './ethereum.ts';
 import { has, read, save } from './state.ts';
 import type { BatchLeg } from './custom.ts';
 import type { Route } from './custom-codec.ts';
@@ -43,14 +43,16 @@ function revertedRead(id: Hex, ethereumTx: Hex, block: bigint) {
 export async function recoverRevertedRead(id: Hex, searchBlocks = false) {
   const rpc = ethereum(), settlement = read('deployment').settlement.toLowerCase();
   const abi = settlementABI().filter(item => item.type === 'function' &&
-    (item.name === 'settleStaticRead' || item.name === 'settleBatch'));
+    (item.name === 'settleStaticRead' || item.name === 'settleBatch' || item.name === 'settleComposed'));
   type Candidate = { to: string | null; from: string; input: Hex; hash: Hex };
   function matches(tx: Candidate) {
     if (tx.to?.toLowerCase() !== settlement || tx.from.toLowerCase() !== user.address.toLowerCase()) return false;
     try {
       const { functionName, args } = decodeFunctionData({ abi, data: tx.input });
-      return args[0].id === id && (functionName === 'settleStaticRead' ||
-        (args[0].fromEthereum && args[0].aztecTx === zeroHash && args[1].length > 0 && args[1].every(leg => leg.isStatic)));
+      if (args[0].id !== id) return false;
+      if (functionName === 'settleStaticRead') return true;
+      const legs = functionName === 'settleComposed' ? args[2] : args[1];
+      return args[0].fromEthereum && args[0].aztecTx === zeroHash && legs.length > 0 && legs.every(leg => leg.isStatic);
     } catch {
       return false; // Other calls to this contract are also present in block history.
     }
@@ -78,7 +80,7 @@ export async function recoverRevertedRead(id: Hex, searchBlocks = false) {
   }
 }
 
-export async function submitStaticRead(anchor: ReadAnchor, route: Route | BatchLeg[]) {
+export async function submitStaticRead(anchor: ReadAnchor, route: Route | BatchLeg[], outer?: Address) {
   const rpc = ethereum(), wallet = evmWallet();
   const contract = { address: read('deployment').settlement, abi: settlementABI() } as const;
   const key = 'signed-read-' + anchor.id;
@@ -88,13 +90,14 @@ export async function submitStaticRead(anchor: ReadAnchor, route: Route | BatchL
   } else {
     const op = { ...anchor, previousEEZRoot: anchor.archive, parentArchive: zeroHash, aztecTx: zeroHash,
       fromEthereum: true, failAfterReturn: false, result: 0 };
-    const digest = Array.isArray(route)
-      ? await rpc.readContract({ ...contract, functionName: 'batchProofDigest', args: [op, route] })
-      : await rpc.readContract({ ...contract, functionName: 'staticReadProofDigest', args: [anchor, route] });
-    const proof = await signer.sign({ hash: digest });
-    const data = Array.isArray(route)
-      ? encodeFunctionData({ abi: contract.abi, functionName: 'settleBatch', args: [op, route, proof, '0x'] })
-      : encodeFunctionData({ abi: contract.abi, functionName: 'settleStaticRead', args: [anchor, route, proof] });
+    let data: Hex;
+    if (Array.isArray(route)) {
+      data = await signedBatchCalldata(op, route, '0x', outer);
+    } else {
+      const digest = await rpc.readContract({ ...contract, functionName: 'staticReadProofDigest', args: [anchor, route] });
+      const proof = await signer.sign({ hash: digest });
+      data = encodeFunctionData({ abi: contract.abi, functionName: 'settleStaticRead', args: [anchor, route, proof] });
+    }
     // Include callback reverts in mined receipts. Osaka caps a transaction at 2^24 gas.
     const blockGas = (await rpc.getBlock()).gasLimit;
     const tx = await wallet.prepareTransactionRequest({

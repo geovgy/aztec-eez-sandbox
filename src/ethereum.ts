@@ -1,4 +1,4 @@
-import { createPublicClient, createWalletClient, http } from 'viem';
+import { type ContractFunctionArgs, type Hex, createPublicClient, createWalletClient, encodeFunctionData, http, padHex } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 import { read, artifact } from './state.ts';
@@ -43,3 +43,17 @@ export function evmWallet() {
   });
 }
 export const settlementABI = () => artifact('LocalComposer').abi;
+
+type BatchArgs = ContractFunctionArgs<ReturnType<typeof settlementABI>, 'view', 'batchProofDigest'>;
+
+export async function signedBatchCalldata(op: BatchArgs[0], calls: BatchArgs[1], userSignature: Hex, outer?: Hex) {
+  const contract = { address: read('deployment').settlement, abi: settlementABI() } as const;
+  const rpc = ethereum();
+  const digest = outer
+    ? await rpc.readContract({ ...contract, functionName: 'composedProofDigest', args: [op, padHex(outer, { size: 32 }), calls] })
+    : await rpc.readContract({ ...contract, functionName: 'batchProofDigest', args: [op, calls] });
+  const proof = await signer.sign({ hash: digest });
+  return outer
+    ? encodeFunctionData({ abi: contract.abi, functionName: 'settleComposed', args: [op, padHex(outer, { size: 32 }), calls, proof, userSignature] })
+    : encodeFunctionData({ abi: contract.abi, functionName: 'settleBatch', args: [op, calls, proof, userSignature] });
+}

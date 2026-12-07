@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Run against the named books from make pricebook-deploy.
+set -euo pipefail
+export LOG_LEVEL=silent
+active="${EEZ_RUN_DIR:-.state}/active"
+pair="$active/pair-books.json"
+word() { printf '0x%064x' "$1"; }
+if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
+  # The stored proxy works even before the first buy.
+  ./eez compose books 'buyFromLastPrice()' |
+    jq -e --arg initial "$(word 0)" --arg next "$(word 3)" '.status == "settled" and .results == [$initial, $next]'
+  ./eez compose --chain ethereum books 'buy(uint256,uint256)' 7 21 |
+    jq -e --arg price "$(word 21)" '.status == "settled" and .results == [$price]'
+fi
+
+./eez register mybooks "$(jq -er .noirApp "$pair")" "$(jq -er .evmApp "$pair")" |
+  jq -e --slurpfile pair "$pair" '. == $pair[0]'
+
+out=$(./eez to-ethereum mybooks 'price(uint256)' 7)
+jq -e --arg price "$(word 35)" '.status == "settled" and .result == $price' <<<"$out"
+
+# The same ID and equivalent JSON must resolve to the previously mined transaction.
+cast_bin="${AZTEC_HOME:-$HOME/.aztec}/versions/6.0.0/bin/aztec-cast"
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+jq --arg id "$(jq -er .id <<<"$out")" --arg data "$("$cast_bin" calldata 'price(uint256)' 7)" \
+  '{noirApp, evmApp, direction: "aztec-to-ethereum", $data, $id}' "$pair" > "$tmp"
+make -s eez-call REQUEST="$tmp" | jq -e --argjson first "$out" '. == $first'
+
+./eez to-aztec mybooks 'price(uint256)' 7 --callback 'buy(uint256,uint256)' 7 21 |
+  jq -e --arg price "$(word 21)" '.status == "settled" and .result == $price'
+batch=(--static mybooks 'lastPrice()' --then mybooks 'price(uint256)' 9 --then --static mybooks 'lastPrice()')
+receipt=$(./eez to-ethereum "${batch[@]}")
+jq -e --arg before "$(word 21)" --arg after "$(word 45)" \
+  '.status == "settled" and .results == [$before, $after, $after]' <<<"$receipt"
+./eez to-ethereum --id "$(jq -er .id <<<"$receipt")" "${batch[@]}" |
+  jq -e --argjson first "$receipt" '. == $first'
+
+# One Solidity callback makes all three proxy calls on the Noir book.
+./eez to-aztec --static mybooks 'lastPrice()' \
+  --callback 'readBuyRead(uint256,uint256)' 7 45 \
+  --then mybooks 'price(uint256)' 7 --then --static mybooks 'lastPrice()' |
+  jq -e --arg before "$(word 45)" --arg after "$(word 21)" \
+    '.status == "settled" and .results == [$before, $after, $after]'
+
+if receipt=$(./eez to-aztec mybooks 'price(uint256)' 8 --callback 'buy(uint256,uint256)' 8 20); then
+  echo 'Expected a nonzero exit when the Solidity buyer rejects the price' >&2
+  exit 1
+fi
+jq -e '.status == "reverted"' <<<"$receipt"
+./eez to-aztec --static mybooks 'lastPrice()' --callback 'readRemote()' |
+  jq -e --arg prior "$(word 21)" '.status == "settled" and .result == $prior'
+
+# Only the outer transaction is supplied. Test IDs against both the local journal
+# and a recovery directory holding only the live network and deployment metadata.
+if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
+  evm=$(jq -er .evmApp "$pair")
+  app=$(jq -er .noirApp "$pair")
+  if ./eez compose --chain aztec "$evm" 'readRemote()'; then exit 1; fi
+  if ./eez compose --chain ethereum "$app" 'buy_on_ethereum(Field)' 400; then exit 1; fi
+
+  buy=$("$cast_bin" calldata 'buy(uint256,uint256)' 7 21)
+  next=$("$cast_bin" calldata 'buyFromLastPrice()')
+  composed=$(./eez compose --chain ethereum books 'multicall(bytes[])' "[$buy,$next]")
+  jq -e --arg first "$(word 21)" --arg second "$(word 66)" \
+    '.status == "settled" and .results == [$first, $first, $second]' <<<"$composed"
+  rejected=$("$cast_bin" calldata 'buy(uint256,uint256)' 9 1)
+  if error=$(./eez compose --chain ethereum books 'multicall(bytes[])' "[$buy,$rejected]" 2>&1); then exit 1; fi
+  [[ "$error" == *'above ceiling'* ]]
+  rpc=$(jq -er .l1 "$active/network.json")
+  [[ $("$cast_bin" call --rpc-url "$rpc" "$evm" 'lastPrice()(uint256)') == 66 ]]
+
+  # An external aggregator can mix local calls with calls that reach a proxy.
+  multicall=0xcA11bde05977b3631167028862bE2a173976CA11
+  local_getter=$("$cast_bin" calldata 'lastPrice()')
+  remote_getter=$("$cast_bin" calldata 'lastRemotePrice()')
+  static=$(./eez compose --chain ethereum "$multicall" 'aggregate3((address,bool,bytes)[])' \
+    "[($evm,false,$local_getter),($evm,false,$remote_getter)]")
+  jq -e --arg price "$(word 66)" '.results == [$price] and (.aztecTx == null)' <<<"$static"
+  # A caught revert after a proxy call cannot be settled as a partial success.
+  child=$("$cast_bin" calldata 'multicall(bytes[])' "[$remote_getter,$buy]")
+  if error=$(./eez compose --chain ethereum "$multicall" 'aggregate3((address,bool,bytes)[])' \
+      "[($evm,true,$child),($evm,false,$remote_getter)]" 2>&1); then exit 1; fi
+  [[ "$error" == *'proxy call inside a reverted frame'* ]]
+
+  # The limit counts remote calls. Local children use no remote slots.
+  five="$remote_getter,$remote_getter,$remote_getter,$remote_getter,$remote_getter"
+  ./eez compose --chain ethereum books 'multicall(bytes[])' "[$local_getter,$five]" |
+    jq -e --arg price "$(word 66)" '.results == [$price, $price, $price, $price, $price]'
+  if error=$(./eez compose --chain ethereum books 'multicall(bytes[])' "[$five,$remote_getter]" 2>&1); then exit 1; fi
+  [[ "$error" == *'at most 5 proxy calls'* ]]
+  if ./eez compose books 'buy(uint256,uint256)' 9 1; then exit 1; fi
+  ./eez compose books 'readRemote()' | jq -e --arg price "$(word 66)" '.results == [$price]'
+  native=$(./eez compose --chain aztec books 'buy_on_ethereum(Field)' 400)
+  jq -e --arg first "$(word 66)" --arg second "$(word 335)" \
+    '.status == "settled" and .results == [$first, $second]' <<<"$native"
+  id=$(jq -er .id <<<"$native")
+  ./eez compose --id "$id" --chain aztec "$app" "$(jq -er .request.data "$active/intent-$id.json")" |
+    jq -e --argjson first "$native" '. == $first'
+  clean=$(mktemp -d)
+  trap 'rm -f "$tmp"; rm -rf "$clean"' EXIT
+  cp "$active/network.json" "$active/deployment.json" "$clean/"
+  for first in "$composed" "$static" "$native"; do
+    id=$(jq -er .id <<<"$first")
+    jq --arg id "$id" '{to: .request.to, data: .request.data, $id}' "$active/intent-$id.json" > "$tmp"
+    EEZ_STATE="$clean" make -s eez-call REQUEST="$tmp" | jq -e --argjson first "$first" '. == $first'
+  done
+fi
