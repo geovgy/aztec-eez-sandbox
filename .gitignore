@@ -5,8 +5,6 @@ out/
 cache/
 noir/target/
 custom-router/target/
-examples/custom/noir/target/
-examples/counter/noir/target/
-examples/swap/noir/target/
+examples/*/noir/target/
 discovery-router/target/
 ethereum-proxy/target/

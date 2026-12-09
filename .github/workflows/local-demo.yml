@@ -42,6 +42,7 @@ jobs:
           test "$(make REQUEST=request.json)" = "$help"
           check_usage 'make eez-call REQUEST=request.json' eez-call
           check_usage 'make eez-register REQUEST=pair.json' eez-register
+          check_usage 'make eez-simulate REQUEST=request.json' eez-simulate
           ./eez --help | grep -F "./eez register NAME"
           if ./eez register; then exit 1; fi
           test ! -e .state
@@ -51,6 +52,8 @@ jobs:
           test node_modules -ef "$HOME/.aztec/versions/6.0.0/node_modules"
           test ! -e .work
           pid=$(cat .state/active/pid)
+          make eez-deploy
+          bash scripts/test-starter.sh
           make counter-demo test-e2e pricebook-demo swap-demo test-routes pricebook-deploy
           bash scripts/test-named-calls.sh
           active=.state/active

@@ -7,11 +7,11 @@ import { encodeAbiParameters, encodeFunctionData, type Hex, keccak256, multicall
 import { composeAztec, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
 import { deployBooks, deployNoirBook } from './deploy.ts';
 import { aztec, checkpointWait } from '../../src/aztec.ts';
-import { compose, customCall, type CustomRequest, registerPair } from '../../src/custom.ts';
+import { compose, customCall, simulateCustom, type CustomRequest, registerPair } from '../../src/custom.ts';
 import { ethereum, evmWallet, multicall } from '../../src/ethereum.ts';
 import { newId, runOperation } from '../../src/operations.ts';
 import { submitStaticRead } from '../../src/static-read.ts';
-import { artifact, read, root, save, state } from '../../src/state.ts';
+import { artifact, has, read, root, save, state } from '../../src/state.ts';
 
 const az = await aztec();
 try {
@@ -70,8 +70,9 @@ try {
     evmApp,
     data,
     callback: buy(quantity * 3n),
+    returns: 'uint256',
   };
-  const outbound: CustomRequest = { direction: 'aztec-to-ethereum', noirApp, evmApp, data };
+  const outbound: CustomRequest = { direction: 'aztec-to-ethereum', noirApp, evmApp, data, returns: 'uint256' };
   save('example-pair', { noirApp, evmApp });
   save('example-to-aztec', inbound);
   save('example-to-ethereum', outbound);
@@ -187,6 +188,10 @@ try {
     const batch = { id: newId(), calls: [
       { ...readAztec, callback: groupedCallback }, { ...inbound, callback: undefined }, { ...readAztec, callback: undefined },
     ] };
+    const batchPreview = await simulateCustom(az, batch);
+    assert.deepEqual(batchPreview.calls.map(c => c.result), [encoded(85n), encoded(quantity * 3n), encoded(quantity * 3n)]);
+    assert.deepEqual(await states(), [85n, 95n]);
+    assert.ok(!has('intent-' + batch.id) && !has('submitted-' + batch.id));
     const receipt = await customCall(az, batch);
     assert.equal(receipt.status, 'settled');
     assert.deepEqual(receipt.results, [encoded(85n), encoded(quantity * 3n), encoded(quantity * 3n)]);
@@ -205,6 +210,9 @@ try {
 
     const reverse = { calls: [readEthereum, outbound, readEthereum] };
     save('example-batch-to-ethereum', reverse);
+    const reversePreview = await simulateCustom(az, reverse);
+    assert.deepEqual(reversePreview.calls.map(c => c.result), [encoded(quantity * 3n), encoded(quantity * 5n), encoded(quantity * 5n)]);
+    assert.deepEqual(await states(), [quantity * 3n, quantity * 3n]);
     const reverseReceipt = await customCall(az, reverse);
     assert.equal(reverseReceipt.status, 'settled');
     assert.deepEqual(reverseReceipt.results, [encoded(quantity * 3n), encoded(quantity * 5n), encoded(quantity * 5n)]);

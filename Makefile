@@ -1,6 +1,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 export EEZ_RUN_DIR ?= $(CURDIR)/.state
+export APP ?= examples/starter
 export REQUEST
 export AZTEC_HOME ?= $(HOME)/.aztec
 tools := $(AZTEC_HOME)/versions/6.0.0
@@ -24,6 +25,8 @@ help:
 	  'make counter-demo' 'Run the cross-chain counter demo' \
 	  'make pricebook-demo' 'Run the price-book demo' \
 	  'make swap-demo' 'Run the token swap demo' \
+	  'make eez-deploy [APP=examples/starter]' 'Deploy a pair, register it, and write example requests' \
+	  'make eez-simulate REQUEST=request.json' 'Preview the remote calls without submitting' \
 	  'make eez-register REQUEST=pair.json' 'Register an explicit-route pair from JSON' \
 	  'make eez-call REQUEST=request.json' 'Submit a saved request' \
 	  'make test-e2e' 'Run the sandbox end-to-end tests' \
@@ -58,12 +61,21 @@ test-e2e: network-up
 network-down:
 	bash scripts/network.sh down
 
-.PHONY: eez-up eez-register eez-call pricebook-build pricebook-deploy pricebook-demo test-routes swap-demo
+.PHONY: eez-up eez-deploy eez-simulate eez-register eez-call pricebook-build pricebook-deploy pricebook-demo test-routes swap-demo
 eez-up: network-up
 	cd custom-router && aztec compile
 	cd discovery-router && aztec compile
 	cd ethereum-proxy && aztec compile
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts up
+
+eez-deploy: eez-up
+	cd "$$APP/noir" && aztec compile
+	flock "$(EEZ_RUN_DIR)/operation.lock" node "$$APP/deploy.ts"
+
+eez-simulate:
+	$(if $(strip $(REQUEST)),,$(error Run make eez-simulate REQUEST=request.json))
+	@test -f "$(EEZ_RUN_DIR)/active/custom.json" || { echo 'Run make eez-up first' >&2; exit 1; }
+	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts simulate "$$REQUEST"
 
 eez-register:
 	$(if $(strip $(REQUEST)),,$(error Use ./eez register REMOTE_ADDRESS or make eez-register REQUEST=pair.json))
