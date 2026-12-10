@@ -127,7 +127,7 @@ The starter uses explicit routes. It quotes 3 per unit on Aztec and 5 per unit o
 
 ```sh
 make eez-deploy
-pair="${EEZ_RUN_DIR:-.state}/active/latest-pair"
+pair=.state/active/latest-pair
 
 make -s eez-simulate REQUEST="$pair/to-aztec.json"     # price(7) returns 21
 make -s eez-call     REQUEST="$pair/to-aztec.json"     # Solidity stores the accepted price
