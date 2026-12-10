@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { composeAztec, registerEthereumProxy } from './aztec-discovery.ts';
 import { isAddress } from 'viem';
 import { aztec } from './aztec.ts';
-import { compose, customCall, enableCustom, registerPair, registerProxy } from './custom.ts';
+import { compose, customCall, enableCustom, registerPair, registerProxy, simulateCustom } from './custom.ts';
 import { callFromArgs, outerFromArgs, registerNamedPair } from './named-call.ts';
 import { has } from './state.ts';
 
@@ -11,12 +11,12 @@ async function main([action, ...args]: string[]) {
   const proxyOnly = action === 'register-proxy' && args.length === 1;
   if (action === 'compose') {
     input = await outerFromArgs(args);
-  } else if ((action === 'register' || action === 'call') && args.length === 1) {
+  } else if ((action === 'register' || action === 'call' || action === 'simulate') && args.length === 1) {
     input = JSON.parse(readFileSync(args[0], 'utf8'));
   } else if (action === 'to-aztec' || action === 'to-ethereum') {
     input = callFromArgs(action === 'to-aztec' ? 'ethereum-to-aztec' : 'aztec-to-ethereum', args);
   } else if (!(action === 'up' && args.length === 0) && !(action === 'register' && args.length === 3) && !proxyOnly) {
-    throw Error('See ./eez --help or use node src/custom-cli.ts up | register PAIR.json | call REQUEST.json');
+    throw Error('See ./eez --help or use node src/custom-cli.ts up | register PAIR.json | call REQUEST.json | simulate REQUEST.json');
   }
 
   const az = await aztec();
@@ -24,6 +24,9 @@ async function main([action, ...args]: string[]) {
     let result;
     if (action === 'up') {
       result = { router: await enableCustom(az) };
+    } else if (action === 'simulate') {
+      if (input && 'to' in input) throw Error('Preview requires an explicit route or calls array');
+      result = await simulateCustom(az, input);
     } else if (proxyOnly) {
       result = isAddress(args[0]) ? await registerEthereumProxy(az, args[0]) : await registerProxy(az, args[0]);
     } else if (action === 'compose' || (action === 'call' && input && 'to' in input)) {
@@ -45,7 +48,7 @@ async function main([action, ...args]: string[]) {
       }
       result = await customCall(az, input);
     }
-    console.log(JSON.stringify(result, null, 2));
+    console.log(JSON.stringify(result, (_, value) => typeof value === 'bigint' ? value.toString() : value, 2));
     if ('status' in result && result.status === 'reverted') process.exitCode = 1;
   } finally {
     await az.wallet.stop();

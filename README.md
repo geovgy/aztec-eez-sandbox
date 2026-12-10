@@ -51,6 +51,8 @@ Run `make` or `make help` for the built-in command summary.
 | `make pricebook-demo` | Run purchases on both chains, including a purchase whose quantity depends on a remote read. |
 | `make swap-demo` | Swap tokens on Anvil and shield the proceeds on Aztec. |
 | `make eez-up` | Start or reuse the network and deploy the shared Noir router. |
+| `make eez-deploy` | Start or reuse the sandbox, deploy the starter on both chains, register the pair, and write two requests. Set `APP=examples/my-app` to use your copy. |
+| `make eez-simulate REQUEST=request.json` | Execute the destination calls in simulation and print their return bytes and optional ABI-decoded values. |
 | `make eez-register REQUEST=pair.json` | Compatibility command for registering an explicit Noir/Solidity pair. |
 | `make eez-call REQUEST=request.json` | Submit a saved outer call or an explicit-route request. |
 | `node src/recover.ts <operation-id>` | Look up a receipt on the running network. |
@@ -118,6 +120,38 @@ At the end, the demo prints a command with the actual operation ID and Aztec app
 ```
 
 ## Test your own contracts
+
+### Deploy, preview, and call the starter
+
+The starter uses explicit routes. It quotes 3 per unit on Aztec and 5 per unit on Ethereum. Run these commands in the repository root.
+
+```sh
+make eez-deploy
+pair=.state/active/latest-pair
+
+make -s eez-simulate REQUEST="$pair/to-aztec.json"     # price(7) returns 21
+make -s eez-call     REQUEST="$pair/to-aztec.json"     # Solidity stores the accepted price
+make -s eez-simulate REQUEST="$pair/to-ethereum.json"  # price(7) returns 35
+make -s eez-call     REQUEST="$pair/to-ethereum.json"  # Noir stores the returned price
+```
+
+`eez-deploy` runs a Foundry script on Anvil, passes the new Solidity address to the Noir constructor, waits for its Aztec checkpoint, then registers the two addresses with EEZ. The command prints the addresses, proxy and deployment directory. That directory contains `pair.json`, the example requests and the Forge broadcast record. Each run creates a fresh pair. The `latest-pair` link points to the most recent successful deployment on this network. [Foundry script](examples/starter/Deploy.s.sol) · [Deployment configuration](examples/starter/deploy.ts)
+
+To try your own code, copy the starter to a sibling directory.
+
+```sh
+cp -R examples/starter examples/my-app
+# Edit the contracts and deploy.ts before deploying your copy.
+make eez-deploy APP=examples/my-app
+```
+
+Edit `Quote.sol` and `noir/src/main.nr` in your copy. In `Deploy.s.sol`, deploy your Solidity contract and return its address as the named output `address evmApp`. In `deploy.ts`, set the Forge script path, signature and arguments, the compiled Noir artifact path and constructor arguments, and the calldata for each direction you support. The request builder receives the registered proxy address for use in Solidity callbacks. [Solidity starter](examples/starter/Quote.sol) · [Noir starter](examples/starter/noir/src/main.nr)
+
+### What a preview executes
+
+`eez-simulate` accepts the explicit-route single-call and ordered-batch JSON supported by `eez-call`. It runs the destination against current state and discards its writes. In a batch, later destination calls observe earlier writes within the simulation. The output contains `status: "simulated"`, `scope: "destination-only"`, and one row per call with the destination address, selector, static flag and raw return bytes. Add `"returns": "uint256"` or a comma-separated ABI output list on a row to include the decoded values. The starter’s decoded `uint256` values are printed as decimal strings. This field only describes the output and can also be supplied to `eez-call`.
+
+For an Ethereum-origin request the preview executes the Noir handler. For an Aztec-origin request it quotes the Solidity destination through the EEZ proxy on the current sandbox. Origin-side checks run during submission. For example, lowering the Solidity buyer’s ceiling to 20 still previews a Noir price of 21. Submitting that callback reverts. A preview leaves both chains and the operation journal untouched. Supplying an existing ID previews current state. Use `eez-call` or receipt recovery to retrieve a past settlement.
 
 ### Deploy your contracts
 
