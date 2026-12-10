@@ -14,11 +14,19 @@ import {
   deployer,
   signer,
   user,
+  ethereumAccounts,
   nativeABI,
+  settlementABI,
 } from './ethereum.ts';
 import { artifact, read, save, has } from './state.ts';
 
 if (has('deployment')) {
+  const authorized = await ethereum().readContract({
+    address: read('deployment').settlement, abi: settlementABI(), functionName: 'user',
+  });
+  if (authorized.toLowerCase() !== user.address.toLowerCase()) {
+    throw Error('This deployment uses a different Ethereum user. Set EEZ_RUN_DIR to a fresh directory, export it, and run make eez-up');
+  }
   console.log('Local deployment already exists');
   process.exit(0);
 }
@@ -114,6 +122,7 @@ try {
     vkey,
     noir,
     user.address,
+    ethereumAccounts().map(account => account.address),
   ]);
   const contractInfo = {
     address: settlement,

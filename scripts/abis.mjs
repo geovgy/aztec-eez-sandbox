@@ -19,6 +19,8 @@ const contracts = {
     'completed',
     'counter',
     'caller',
+    'user',
+    'canSendStatic',
   ],
   LocalCounter: ['value', 'increment'],
   LocalCaller: ['stored', 'incrementAztec'],

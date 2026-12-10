@@ -4,12 +4,17 @@ set -euo pipefail
 export LOG_LEVEL=silent
 active="${EEZ_RUN_DIR:-.state}/active"
 pair="$active/pair-books.json"
+cast_bin="${AZTEC_HOME:-$HOME/.aztec}/versions/6.0.0/bin/aztec-cast"
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
 word() { printf '0x%064x' "$1"; }
 if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
   # The stored proxy works even before the first buy.
   ./eez compose books 'buyFromLastPrice()' |
     jq -e --arg initial "$(word 0)" --arg next "$(word 3)" '.status == "settled" and .results == [$initial, $next]'
-  ./eez compose --chain ethereum books 'buy(uint256,uint256)' 7 21 |
+  jq --arg data "$("$cast_bin" calldata 'buy(uint256,uint256)' 7 21)" \
+    '{origin: "ethereum", to: .evmApp, $data}' "$pair" > "$tmp"
+  ./eez compose --file "$tmp" |
     jq -e --arg price "$(word 21)" '.status == "settled" and .results == [$price]'
 fi
 
@@ -20,12 +25,9 @@ out=$(./eez to-ethereum mybooks 'price(uint256)' 7)
 jq -e --arg price "$(word 35)" '.status == "settled" and .result == $price' <<<"$out"
 
 # The same ID and equivalent JSON must resolve to the previously mined transaction.
-cast_bin="${AZTEC_HOME:-$HOME/.aztec}/versions/6.0.0/bin/aztec-cast"
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
 jq --arg id "$(jq -er .id <<<"$out")" --arg data "$("$cast_bin" calldata 'price(uint256)' 7)" \
   '{noirApp, evmApp, direction: "aztec-to-ethereum", $data, $id}' "$pair" > "$tmp"
-make -s eez-call REQUEST="$tmp" | jq -e --argjson first "$out" '. == $first'
+./eez call "$tmp" | jq -e --argjson first "$out" '. == $first'
 
 ./eez to-aztec mybooks 'price(uint256)' 7 --callback 'buy(uint256,uint256)' 7 21 |
   jq -e --arg price "$(word 21)" '.status == "settled" and .result == $price'
@@ -54,6 +56,8 @@ jq -e '.status == "reverted"' <<<"$receipt"
 # Only the outer transaction is supplied. Test IDs against both the local journal
 # and a recovery directory holding only the live network and deployment metadata.
 if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
+  if error=$(./eez compose --file "$tmp" 2>&1); then exit 1; fi
+  [[ "$error" == *'Unexpected outer call field'* ]]
   evm=$(jq -er .evmApp "$pair")
   app=$(jq -er .noirApp "$pair")
   if ./eez compose --chain aztec "$evm" 'readRemote()'; then exit 1; fi
@@ -77,6 +81,9 @@ if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
   static=$(./eez compose --chain ethereum "$multicall" 'aggregate3((address,bool,bytes)[])' \
     "[($evm,false,$local_getter),($evm,false,$remote_getter)]")
   jq -e --arg price "$(word 66)" '.results == [$price] and (.aztecTx == null)' <<<"$static"
+  first_account=$("$cast_bin" rpc --rpc-url "$rpc" eth_accounts | jq -er '.[0] | ascii_downcase')
+  "$cast_bin" rpc --rpc-url "$rpc" eth_getTransactionByHash "$(jq -er .ethereumTx <<<"$static")" |
+    jq -e --arg first "$first_account" '(.from | ascii_downcase) == $first'
   # A caught revert after a proxy call cannot be settled as a partial success.
   child=$("$cast_bin" calldata 'multicall(bytes[])' "[$remote_getter,$buy]")
   if error=$(./eez compose --chain ethereum "$multicall" 'aggregate3((address,bool,bytes)[])' \
@@ -103,6 +110,6 @@ if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
   for first in "$composed" "$static" "$native"; do
     id=$(jq -er .id <<<"$first")
     jq --arg id "$id" '{to: .request.to, data: .request.data, $id}' "$active/intent-$id.json" > "$tmp"
-    EEZ_STATE="$clean" make -s eez-call REQUEST="$tmp" | jq -e --argjson first "$first" '. == $first'
+    EEZ_STATE="$clean" ./eez compose --file "$tmp" | jq -e --argjson first "$first" '. == $first'
   done
 fi

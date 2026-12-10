@@ -16,6 +16,19 @@ export function hexBytes(value: unknown, name: string): Hex {
   return value.toLowerCase() as Hex;
 }
 
+export function senderAddress(value: unknown): Hex | undefined {
+  if (value === undefined) return;
+  const address = hexBytes(value, 'sender');
+  if (address.length !== 42 && address.length !== 66) throw Error('Expected an Ethereum or Aztec sender address');
+  return address;
+}
+
+export function mergeSenders(flag: Hex | undefined, file: unknown) {
+  const sender = senderAddress(file);
+  if (flag && sender && flag !== sender) throw Error('--sender and the request file specify different senders');
+  return flag ?? sender;
+}
+
 export function noirAddress(noir: unknown) {
   const noirApp = hexBytes(noir, 'noirApp');
   if (noirApp.length !== 66 || BigInt(noirApp) === 0n || BigInt(noirApp) >= Fr.MODULUS) {

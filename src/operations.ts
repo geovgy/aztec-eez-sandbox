@@ -128,7 +128,7 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex, { include
   return result;
 }
 
-async function reconcileMissingIntent(az: AztecSession, id: Hex, request: RequestIdentity, suppliedId: boolean) {
+async function reconcileMissingIntent(az: AztecSession, id: Hex, request: RequestIdentity, suppliedId: boolean, sender?: Hex) {
   const rpc = ethereum();
   const completed = await rpc.readContract({
     address: read('deployment').settlement, abi: settlementABI(), functionName: 'completed', args: [id],
@@ -142,6 +142,11 @@ async function reconcileMissingIntent(az: AztecSession, id: Hex, request: Reques
   if (receipt) {
     const tx = await rpc.getTransaction({ hash: receipt.ethereumTx });
     await verifyRequestInput(az, id, request, tx.to, tx.input);
+    if ('aztecTx' in receipt) {
+      if (sender?.length === 42) throw Error('An Ethereum sender cannot pay for a sequencer-published settlement');
+    } else if (tx.from.toLowerCase() !== (sender ?? l1User.address).toLowerCase()) {
+      throw Error('Operation ID conflict (sender)');
+    }
     return receipt;
   }
   if (has('signed-read-' + id)) {
@@ -150,7 +155,9 @@ async function reconcileMissingIntent(az: AztecSession, id: Hex, request: Reques
     const tx = parseTransaction(raw);
     if (!tx.to || tx.to.toLowerCase() !== read('deployment').settlement.toLowerCase() ||
       !tx.data || tx.chainId !== await rpc.getChainId() ||
-      await recoverTransactionAddress({ serializedTransaction: raw }) !== l1User.address) throw Error('Invalid signed read outbox');
+      (await recoverTransactionAddress({ serializedTransaction: raw })).toLowerCase() !== (sender ?? l1User.address).toLowerCase()) {
+      throw Error('Invalid signed read outbox or operation ID conflict (sender)');
+    }
     await verifyRequestInput(az, id, request, tx.to, tx.data);
     return submitSignedRead(id, raw);
   }
@@ -169,13 +176,16 @@ export async function resumeSubmitted(az: AztecSession, id: Hex) {
   }
 }
 
-export async function existingOperation(az: AztecSession, id: Hex, request: RequestIdentity, suppliedId: boolean) {
-  if (!has('intent-' + id)) return { receipt: await reconcileMissingIntent(az, id, request, suppliedId) };
+export async function existingOperation(az: AztecSession, id: Hex, request: RequestIdentity, suppliedId: boolean, sender?: Hex) {
+  if (!has('intent-' + id)) return { receipt: await reconcileMissingIntent(az, id, request, suppliedId, sender) };
   const intent = read('intent-' + id);
   const original = intent.route || intent.calls ? intent.request : {
     fromEthereum: intent.fromEthereum, failAfterReturn: intent.failAfterReturn,
   };
   if (!isDeepStrictEqual(original, request)) throw Error('Operation ID conflict');
+  if (sender?.length === 42 && !intent.readAnchor) throw Error('An Ethereum sender cannot pay for a sequencer-published settlement');
+  const defaultSender = (sender ?? intent.sender)?.length === 66 ? az.user.toString() : l1User.address.toLowerCase();
+  if ((intent.sender ?? defaultSender) !== (sender ?? defaultSender)) throw Error('Operation ID conflict (sender)');
   const receipt = await recover(az, id);
   if (receipt) return { receipt };
   if (has('failed-' + id)) return { receipt: { status: 'reverted', ...read('failed-' + id) } };

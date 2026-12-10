@@ -1,6 +1,6 @@
 // Request identity for retries whose intent file is missing. Read the inputs of
 // the settlement that actually mined, including calls inside the native publisher's multicall.
-import { decodeFunctionData, keccak256, multicall3Abi, padHex, toFunctionSelector, type Hex } from 'viem';
+import { decodeFunctionData, encodeAbiParameters, keccak256, multicall3Abi, padHex, toFunctionSelector, type Hex } from 'viem';
 import { Tx, TxHash } from '@aztec-labs/stdlib/tx';
 import { computeCalldataHash } from '@aztec-labs/stdlib/hash';
 import type { OuterCall } from './discovery.ts';
@@ -13,6 +13,7 @@ export type CustomIdentity = Pick<Route, 'noirApp' | 'evmApp' | 'data' | 'callba
   fromEthereum: boolean;
   extra: Hex;
   isStatic?: boolean;
+  sender?: Hex;
 };
 export type RequestIdentity = OuterCall | CustomIdentity | CustomIdentity[] | { fromEthereum: boolean; failAfterReturn: boolean };
 const aggregateABI = multicall3Abi.filter(entry => entry.name === 'aggregate3');
@@ -20,7 +21,14 @@ const aggregateABI = multicall3Abi.filter(entry => entry.name === 'aggregate3');
 // Callback bytes are executed only on Ethereum-origin routes. On Aztec-origin
 // routes this signed field commits to the source-only arguments without publishing them.
 export function routeCallback(call: CustomIdentity) {
-  return call.fromEthereum ? call.callback : keccak256(call.extra);
+  if (call.fromEthereum) return call.callback;
+  return keccak256(bindAztecSender(call.extra, call.sender));
+}
+
+// The sandbox proof already commits to the originating request bytes. Bind a
+// nondefault Aztec payer there so cold retries need no historical transaction body.
+export function bindAztecSender(data: Hex, sender?: Hex) {
+  return sender ? encodeAbiParameters([{ type: 'bytes32' }, { type: 'bytes' }], [sender, data]) : data;
 }
 
 function* settlementInputs(target: string | null, data: Hex, settlement: string): Generator<Hex> {

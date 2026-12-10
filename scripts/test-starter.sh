@@ -12,7 +12,7 @@ check_call() {
   make -s eez-simulate REQUEST="$request" | jq -e --arg expected "$expected" \
     '.status == "simulated" and .scope == "destination-only" and .calls[0].decoded == [$expected]' >/dev/null
   test "$block" = "$("$cast" block-number --rpc-url "$rpc")"
-  receipt=$(make -s eez-call REQUEST="$request")
+  receipt=$(./eez call "$request")
   result=$(jq -er 'select(.status == "settled") | .result' <<< "$receipt")
   test "$("$cast" to-dec "$result")" = "$expected"
   echo "PASS $1 preview and settlement returned $expected"

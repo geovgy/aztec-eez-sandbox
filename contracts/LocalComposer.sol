@@ -71,6 +71,7 @@ contract LocalComposer is LocalRoutes {
     bytes32 public immutable vkey;
     address public immutable remote;
     address public immutable user;
+    mapping(address => bool) public canSendStatic;
     LocalCounter public immutable counter;
     LocalCaller public immutable caller;
     mapping(bytes32 => bool) public completed;
@@ -85,7 +86,8 @@ contract LocalComposer is LocalRoutes {
         uint64 rollupId,
         bytes32 key,
         bytes32 noirApplication,
-        address authorizedUser
+        address authorizedUser,
+        address[] memory staticUsers
     ) LocalRoutes(rollupId) {
         registrar = msg.sender;
         registry = e;
@@ -94,6 +96,8 @@ contract LocalComposer is LocalRoutes {
         builder = new LocalBatchBuilder(e, proofSystem, rollupId);
         vkey = key;
         user = authorizedUser;
+        canSendStatic[authorizedUser] = true;
+        for (uint256 i; i < staticUsers.length; ++i) canSendStatic[staticUsers[i]] = true;
         // EEZ encodes a 20-byte virtual address. Bind it to the complete Noir address.
         remote = address(uint160(uint256(keccak256(abi.encode(noirApplication)))));
         counter = new LocalCounter();
@@ -288,7 +292,7 @@ contract LocalComposer is LocalRoutes {
         bytes[] memory results = new bytes[](calls.length);
         for (uint256 i; i < calls.length; ++i) results[i] = calls[i].route.result;
         if (b.entries.length == 0) {
-            require(msg.sender == user && !completed[op.id] && op.aztecTx == 0, "unauthorized or duplicate read");
+            require(canSendStatic[msg.sender] && !completed[op.id] && op.aztecTx == 0, "unauthorized or duplicate read");
             require(nativeRollup.getPendingCheckpointNumber() == op.checkpoint && nativeRollup.archiveAt(op.checkpoint) == op.archive
                 && op.previousEEZRoot == op.archive, "stale read");
             completed[op.id] = true;
@@ -318,7 +322,7 @@ contract LocalComposer is LocalRoutes {
     }
 
     function settleStaticRead(StaticRead calldata request, Route calldata route, bytes calldata proof) external {
-        require(msg.sender == user && !completed[request.id], "unauthorized or duplicate read");
+        require(canSendStatic[msg.sender] && !completed[request.id], "unauthorized or duplicate read");
         require(nativeRollup.getPendingCheckpointNumber() == request.checkpoint
             && nativeRollup.archiveAt(request.checkpoint) == request.archive, "stale read");
         completed[request.id] = true;

@@ -1,5 +1,5 @@
 import { decodeFunctionData, encodeFunctionData, getAbiItem, keccak256, type Address, type Hex, TransactionNotFoundError, zeroHash } from 'viem';
-import { ethereum, evmWallet, nativeABI, settlementABI, signedBatchCalldata, signer, user } from './ethereum.ts';
+import { ethereum, ethereumAccount, ethereumAccounts, evmWallet, nativeABI, settlementABI, signedBatchCalldata, signer } from './ethereum.ts';
 import { has, read, save } from './state.ts';
 import type { BatchLeg } from './custom.ts';
 import type { Route } from './custom-codec.ts';
@@ -45,8 +45,9 @@ export async function recoverRevertedRead(id: Hex, searchBlocks = false) {
   const abi = settlementABI().filter(item => item.type === 'function' &&
     (item.name === 'settleStaticRead' || item.name === 'settleBatch' || item.name === 'settleComposed'));
   type Candidate = { to: string | null; from: string; input: Hex; hash: Hex };
+  const localAccounts = new Set(ethereumAccounts().map(account => account.address.toLowerCase()));
   function matches(tx: Candidate) {
-    if (tx.to?.toLowerCase() !== settlement || tx.from.toLowerCase() !== user.address.toLowerCase()) return false;
+    if (tx.to?.toLowerCase() !== settlement || !localAccounts.has(tx.from.toLowerCase())) return false;
     try {
       const { functionName, args } = decodeFunctionData({ abi, data: tx.input });
       if (args[0].id !== id) return false;
@@ -80,7 +81,7 @@ export async function recoverRevertedRead(id: Hex, searchBlocks = false) {
   }
 }
 
-export async function submitStaticRead(anchor: ReadAnchor, route: Route | BatchLeg[], outer?: Address) {
+export async function submitStaticRead(anchor: ReadAnchor, route: Route | BatchLeg[], outer?: Address, sender?: Hex) {
   const rpc = ethereum(), wallet = evmWallet();
   const contract = { address: read('deployment').settlement, abi: settlementABI() } as const;
   const key = 'signed-read-' + anchor.id;
@@ -88,6 +89,10 @@ export async function submitStaticRead(anchor: ReadAnchor, route: Route | BatchL
   if (has(key)) {
     raw = read(key).raw;
   } else {
+    const account = ethereumAccount(sender);
+    if (sender && !(await rpc.readContract({ ...contract, functionName: 'canSendStatic', args: [account.address] }))) {
+      throw Error('This wallet is not authorized for static settlement on this deployment');
+    }
     const op = { ...anchor, previousEEZRoot: anchor.archive, parentArchive: zeroHash, aztecTx: zeroHash,
       fromEthereum: true, failAfterReturn: false, result: 0 };
     let data: Hex;
@@ -101,9 +106,9 @@ export async function submitStaticRead(anchor: ReadAnchor, route: Route | BatchL
     // Include callback reverts in mined receipts. Osaka caps a transaction at 2^24 gas.
     const blockGas = (await rpc.getBlock()).gasLimit;
     const tx = await wallet.prepareTransactionRequest({
-      type: 'eip1559', account: user, to: contract.address, data, gas: blockGas < 2n ** 24n ? blockGas : 2n ** 24n,
+      type: 'eip1559', account, to: contract.address, data, gas: blockGas < 2n ** 24n ? blockGas : 2n ** 24n,
     });
-    raw = await user.signTransaction(tx);
+    raw = await account.signTransaction(tx);
     save(key, { raw });
   }
   return submitSignedRead(anchor.id, raw);

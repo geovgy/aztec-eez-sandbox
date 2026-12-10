@@ -18,17 +18,21 @@ export const checkpointWait = {
 };
 export async function aztec() {
   const node = createAztecNodeClient(read('network').l2);
-  const signing = new AsyncLocalStorage<string>();
+  const signing = new AsyncLocalStorage<{ id: string; feePayer?: AztecAddress }>();
   const walletNode = new Proxy(node, {
     get(target, key, receiver) {
       if (key !== 'sendTx') return Reflect.get(target, key, receiver);
       return async (tx: Tx) => {
-        const id = signing.getStore();
-        if (id)
-          save('submitted-' + id, {
+        const submission = signing.getStore();
+        if (submission) {
+          if (submission.feePayer && !submission.feePayer.equals(tx.data.feePayer)) {
+            throw Error('The signed Aztec fee payer does not match sender');
+          }
+          save('submitted-' + submission.id, {
             aztecTx: tx.getTxHash().toString(),
             raw: tx.toBuffer().toString('hex'),
           });
+        }
         return target.sendTx(tx);
       };
     },
@@ -37,8 +41,9 @@ export async function aztec() {
     pxeConfig: { dataDirectory: join(state, 'wallet'), proverEnabled: false },
   });
   wallet.setMinFeePadding(30);
-  const [operator, user] = await getInitialTestAccountsData();
-  for (const a of [operator, user])
+  const accounts = await getInitialTestAccountsData();
+  const [operator, user, alternate] = accounts;
+  for (const a of accounts)
     await wallet.createSchnorrInitializerlessAccount(
       a.secret,
       a.salt,
@@ -54,9 +59,16 @@ export async function aztec() {
     wallet,
     operator: operator.address,
     user: user.address,
+    alternate: alternate.address,
+    account(sender?: string) {
+      if (sender === undefined) return user.address;
+      const account = accounts.find(a => a.address.toString() === sender.toLowerCase());
+      if (!account) throw Error('sender must be a funded Aztec wallet known to this sandbox');
+      return account.address;
+    },
     artifact,
-    signAndSubmit<T>(id: string, submit: () => Promise<T>) {
-      return signing.run(id, submit);
+    signAndSubmit<T>(id: string, submit: () => Promise<T>, feePayer?: AztecAddress) {
+      return signing.run({ id, feePayer }, submit);
     },
     contract(address: string) {
       return Contract.at(

@@ -9,7 +9,7 @@ unconstrained fn forward(l2_gas: u32, da_gas: u32, target: AztecAddress, length:
 pub contract SourceRouter {
     use crate::forward;
     use aztec::{
-        macros::{functions::{external, initializer, view}, storage::storage},
+        macros::{functions::{external, initializer, internal, view}, storage::storage},
         oracle::avm,
         protocol::{address::AztecAddress, hash::poseidon2_hash, traits::ToField},
         state_vars::{Map, PublicMutable},
@@ -19,6 +19,7 @@ pub contract SourceRouter {
     struct Storage<Context> {
         operator: PublicMutable<AztecAddress, Context>,
         user: PublicMutable<AztecAddress, Context>,
+        alternate: PublicMutable<AztecAddress, Context>,
         proxies: Map<Field, PublicMutable<AztecAddress, Context>, Context>,
         destinations: Map<AztecAddress, PublicMutable<Field, Context>, Context>,
         operation: PublicMutable<Field, Context>,
@@ -30,9 +31,10 @@ pub contract SourceRouter {
 
     #[external("public")]
     #[initializer]
-    fn constructor(operator: AztecAddress, user: AztecAddress) {
+    fn constructor(operator: AztecAddress, user: AztecAddress, alternate: AztecAddress) {
         self.storage.operator.write(operator);
         self.storage.user.write(user);
+        self.storage.alternate.write(alternate);
     }
 
     #[external("public")]
@@ -52,9 +54,29 @@ pub contract SourceRouter {
     #[external("public")]
     fn compose(id: Field, app: AztecAddress, length: u32, calldata: [Field; 65],
                count: u32, keys: [Field; 5], answers: [[Field; 17]; 5]) {
-        assert(self.msg_sender() == self.storage.user.read(), "user only");
+        self.internal.prepare(id, count, keys, answers);
+        self.internal.run_call(app, length, calldata);
+        self.internal.finish(count);
+    }
+
+    #[external("public")]
+    fn compose_batch(id: Field, size: u32, targets: [AztecAddress; 5], lengths: [u32; 5],
+                     calldata: [[Field; 65]; 5], count: u32, keys: [Field; 5], answers: [[Field; 17]; 5]) {
+        assert((size > 0) & (size <= 5), "invalid batch size");
+        self.internal.prepare(id, count, keys, answers);
+        for i in 0..5 {
+            if i < size { self.internal.run_call(targets[i], lengths[i], calldata[i]); }
+        }
+        self.internal.finish(count);
+    }
+
+    #[internal("public")]
+    fn prepare(id: Field, count: u32, keys: [Field; 5], answers: [[Field; 17]; 5]) {
+        let sender = self.msg_sender();
+        assert((sender == self.storage.user.read()) | (sender == self.storage.alternate.read())
+            | (sender == self.storage.operator.read()), "user only");
         assert((id != 0) & (self.storage.operation.read() == 0), "operation active");
-        assert((length > 0) & (length <= 65) & (count <= 5), "invalid call length");
+        assert(count <= 5, "invalid reply count");
         self.storage.operation.write(id);
         self.storage.cursor.write(0);
         self.storage.count.write(count);
@@ -70,8 +92,17 @@ pub contract SourceRouter {
                 }
             }
         }
+    }
+
+    #[internal("public")]
+    fn run_call(app: AztecAddress, length: u32, calldata: [Field; 65]) {
+        assert((length > 0) & (length <= 65), "invalid call length");
         forward(0xffffffff, 0xffffffff, app, length, calldata);
         if !avm::success_copy() { avm::revert(avm::returndata_copy(0, avm::returndata_size())); }
+    }
+
+    #[internal("public")]
+    fn finish(count: u32) {
         assert(self.storage.cursor.read() == count, "unused EEZ entries");
         self.storage.operation.write(0);
     }

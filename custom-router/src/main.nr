@@ -13,6 +13,7 @@ pub contract EEZRouter {
     struct Storage<Context> {
         operator: PublicMutable<AztecAddress, Context>,
         user: PublicMutable<AztecAddress, Context>,
+        alternate: PublicMutable<AztecAddress, Context>,
         active: PublicMutable<AztecAddress, Context>,
         operation: PublicMutable<Field, Context>,
         response: PublicMutable<[Field; 17], Context>,
@@ -21,9 +22,10 @@ pub contract EEZRouter {
 
     #[external("public")]
     #[initializer]
-    fn constructor(operator: AztecAddress, user: AztecAddress) {
+    fn constructor(operator: AztecAddress, user: AztecAddress, alternate: AztecAddress) {
         self.storage.operator.write(operator);
         self.storage.user.write(user);
+        self.storage.alternate.write(alternate);
     }
 
     // Each buffer has a byte length followed by sixteen big-endian u128 chunks.
@@ -109,7 +111,9 @@ pub contract EEZRouter {
 
     #[internal("public")]
     fn run_application(id: Field, app: AztecAddress, target: Field, selector: u32, args: [Field; 17], extra: [Field; 17], expected: [Field; 17]) {
-        assert(self.msg_sender() == self.storage.user.read(), "user only");
+        let sender = self.msg_sender();
+        assert((sender == self.storage.user.read()) | (sender == self.storage.alternate.read())
+            | (sender == self.storage.operator.read()), "user only");
         assert((id != 0) & (self.storage.operation.read() == 0), "operation active");
         self.storage.operation.write(id);
         self.storage.active.write(app);

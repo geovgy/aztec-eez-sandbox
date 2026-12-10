@@ -37,14 +37,15 @@ jobs:
             [[ "$output" == *"$expected"* ]]
           }
           help=$(make)
-          [[ "$help" == *'make counter-demo'* && "$help" == *'make eez-call REQUEST=request.json'* ]]
+          [[ "$help" == *'make counter-demo'* && "$help" == *'./eez compose --file request.json'* ]]
           test "$(make help)" = "$help"
           test "$(make REQUEST=request.json)" = "$help"
-          check_usage 'make eez-call REQUEST=request.json' eez-call
           check_usage 'make eez-register REQUEST=pair.json' eez-register
           check_usage 'make eez-simulate REQUEST=request.json' eez-simulate
           ./eez --help | grep -F "./eez register NAME"
+          ./eez --help | grep -F "./eez compose --file REQUEST.json"
           if ./eez register; then exit 1; fi
+          if ./eez compose --file; then exit 1; fi
           test ! -e .state
       - name: Build, reuse the running network, and test both directions
         run: |
@@ -56,6 +57,8 @@ jobs:
           bash scripts/test-starter.sh
           make counter-demo test-e2e pricebook-demo swap-demo test-routes pricebook-deploy
           bash scripts/test-named-calls.sh
+          bash scripts/test-compose-files.sh
+          bash scripts/test-senders.sh
           active=.state/active
           counter="$active/counter-demo.json"
           ./eez compose --chain ethereum "$(jq -er .evmApp "$counter")" 'incrementAztec()' |
@@ -68,7 +71,7 @@ jobs:
             jq -e --arg id "$swap_id" '.id == $id and .status == "settled"'
           make eez-register REQUEST="$active/example-pair.json"
           for request in to-aztec to-ethereum read-aztec read-ethereum batch-to-aztec batch-to-ethereum; do
-            make eez-call REQUEST="$active/example-$request.json"
+            ./eez call "$active/example-$request.json"
           done
           test "$pid" = "$(cat .state/active/pid)"
           make network-down

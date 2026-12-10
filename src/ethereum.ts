@@ -7,7 +7,19 @@ export const multicall = '0xcA11bde05977b3631167028862bE2a173976CA11';
 const mnemonic = 'test test test test test test test test test test test junk';
 export const deployer = mnemonicToAccount(mnemonic);
 export const signer = mnemonicToAccount(mnemonic, { addressIndex: 4 });
-export const user = mnemonicToAccount(mnemonic, { addressIndex: 3 });
+export const user = deployer;
+// setupLocalNetwork starts Anvil with its 20 funded development accounts.
+let sandboxAccounts: ReturnType<typeof mnemonicToAccount>[] | undefined;
+export function ethereumAccounts() {
+  return sandboxAccounts ??= Array.from({ length: 20 }, (_, addressIndex) => mnemonicToAccount(mnemonic, { addressIndex }));
+}
+
+export function ethereumAccount(sender: string = user.address) {
+  if (user.address.toLowerCase() === sender.toLowerCase()) return user;
+  const account = ethereumAccounts().find(account => account.address.toLowerCase() === sender.toLowerCase());
+  if (!account) throw Error('sender must be a funded Ethereum wallet known to this sandbox');
+  return account;
+}
 export const nativeABI = [
   {
     type: 'function',
