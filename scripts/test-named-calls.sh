@@ -82,10 +82,10 @@ if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
     "[($evm,false,$local_getter),($evm,false,$remote_getter)]")
   jq -e --arg price "$(word 66)" '.results == [$price] and (.aztecTx == null)' <<<"$static"
   first_account=$("$cast_bin" rpc --rpc-url "$rpc" eth_accounts | jq -er '.[0] | ascii_downcase')
-  "$cast_bin" rpc --rpc-url "$rpc" eth_getTransactionByHash "$(jq -er .ethereumTx <<<"$static")" |
+  "$cast_bin" rpc --rpc-url "$rpc" eth_getTransactionByHash "$(jq -er '.applicationTx // .ethereumTx' <<<"$static")" |
     jq -e --arg first "$first_account" '(.from | ascii_downcase) == $first'
   # A caught revert after a proxy call cannot be settled as a partial success.
-  child=$("$cast_bin" calldata 'multicall(bytes[])' "[$remote_getter,$buy]")
+  child=$("$cast_bin" calldata 'multicall(bytes[])' "[$remote_getter,$rejected]")
   if error=$(./eez compose --chain ethereum "$multicall" 'aggregate3((address,bool,bytes)[])' \
       "[($evm,true,$child),($evm,false,$remote_getter)]" 2>&1); then exit 1; fi
   [[ "$error" == *'proxy call inside a reverted frame'* ]]
@@ -94,8 +94,8 @@ if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
   five="$remote_getter,$remote_getter,$remote_getter,$remote_getter,$remote_getter"
   ./eez compose --chain ethereum books 'multicall(bytes[])' "[$local_getter,$five]" |
     jq -e --arg price "$(word 66)" '.results == [$price, $price, $price, $price, $price]'
-  if error=$(./eez compose --chain ethereum books 'multicall(bytes[])' "[$five,$remote_getter]" 2>&1); then exit 1; fi
-  [[ "$error" == *'at most 5 proxy calls'* ]]
+  ./eez compose --chain ethereum books 'multicall(bytes[])' "[$five,$remote_getter]" |
+    jq -e --arg price "$(word 66)" '.results == [$price, $price, $price, $price, $price, $price]'
   if ./eez compose books 'buy(uint256,uint256)' 9 1; then exit 1; fi
   ./eez compose books 'readRemote()' | jq -e --arg price "$(word 66)" '.results == [$price]'
   native=$(./eez compose --chain aztec books 'buy_on_ethereum(Field)' 400)

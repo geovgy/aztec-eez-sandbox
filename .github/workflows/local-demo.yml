@@ -55,10 +55,12 @@ jobs:
           pid=$(cat .state/active/pid)
           make eez-deploy
           bash scripts/test-starter.sh
-          make counter-demo test-e2e pricebook-demo swap-demo test-routes pricebook-deploy
+          make counter-demo test-e2e test-call-tree pricebook-demo swap-demo test-routes pricebook-deploy
           bash scripts/test-named-calls.sh
           bash scripts/test-compose-files.sh
           bash scripts/test-senders.sh
+          bash scripts/test-strict-bundles.sh
+          bash scripts/test-direct-aztec.sh
           active=.state/active
           counter="$active/counter-demo.json"
           ./eez compose --chain ethereum "$(jq -er .evmApp "$counter")" 'incrementAztec()' |

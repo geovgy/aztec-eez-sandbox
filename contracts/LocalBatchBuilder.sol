@@ -2,12 +2,13 @@
 pragma solidity 0.8.34;
 
 import {EEZ, ProofSystemBatchPerVerificationEntries} from "eez/src/EEZ.sol";
-import {ExecutionEntry, RollupUpdate, L2ToL1Call, StaticExecutionEntry, ExpectedRootPerRollup} from "eez/src/interfaces/IEEZ.sol";
+import {ExecutionEntry, RollupUpdate, L2ToL1Call, StaticExecutionEntry, ExpectedRootPerRollup, ExpectedL1ToL2Call} from "eez/src/interfaces/IEEZ.sol";
 import {
     RollingHashBuilder,
     immediateSingleRollupBatch,
     noStaticEntries,
-    crossChainCallHash
+    crossChainCallHash,
+    expectedL1toL2Hash
 } from "eez/script/e2e/scenarios/shared/E2EHelpers.sol";
 
 interface ILocalRoutes {
@@ -46,6 +47,16 @@ abstract contract LocalRoutes {
 
     struct BatchLeg {
         Route route;
+        bool isStatic;
+    }
+
+    struct TreeCall {
+        uint256 parent;
+        bool fromEthereum;
+        bytes32 noirApp;
+        address evmApp;
+        bytes data;
+        bytes result;
         bool isStatic;
     }
 
@@ -159,6 +170,161 @@ contract LocalBatchBuilder is LocalRoutes {
         b.callData = outer == bytes32(0) ? abi.encode(block.chainid, address(composer), op, calls)
             : abi.encode(block.chainid, address(composer), op, outer, calls);
         b.bindMsgSenderInPublicInput = true;
+    }
+
+    struct Fold {
+        bytes32 hash;
+        uint256 count;
+        ExpectedL1ToL2Call[] nested;
+    }
+
+    function assembleTree(Operation calldata op, TreeCall[] calldata calls, bytes32 outer)
+        external view returns (ProofSystemBatchPerVerificationEntries memory b)
+    {
+        require(outer != bytes32(0) && calls.length != 0 && calls.length <= 16, "invalid EEZ tree size");
+        uint256 parent;
+        uint256 roots;
+        for (uint256 i; i < calls.length; ++i) {
+            TreeCall calldata c = calls[i];
+            while (parent != 0 && parent != c.parent) parent = calls[parent - 1].parent;
+            require(parent == c.parent && c.noirApp != 0 && (c.fromEthereum || c.evmApp.code.length != 0) &&
+                c.data.length >= 4 && c.data.length <= 260 && c.result.length <= 256, "invalid EEZ call row");
+            if (parent == 0) {
+                require(c.fromEthereum == op.fromEthereum, "incorrect root direction");
+                ++roots;
+            } else {
+                require(c.fromEthereum != calls[parent - 1].fromEthereum &&
+                    (!calls[parent - 1].isStatic || c.isStatic), "invalid nested EEZ direction or mode");
+            }
+            if (c.fromEthereum) {
+                address proxy = registry.computeCrossChainProxyAddress(virtualAddress(c.noirApp), rid);
+                require(composer.noirForProxy(proxy) == c.noirApp, "unknown Aztec proxy");
+            }
+            parent = i + 1;
+        }
+        BatchLeg[] memory top = new BatchLeg[](roots);
+        uint256 j;
+        for (uint256 i; i < calls.length; ++i) {
+            TreeCall calldata c = calls[i];
+            if (c.parent == 0) top[j++] = BatchLeg(Route(c.noirApp, c.evmApp, c.data, c.result, ""), c.isStatic);
+        }
+        (b,) = this.assemble(op, top, outer);
+        if (op.fromEthereum) {
+            StaticExecutionEntry[] memory statics = new StaticExecutionEntry[](calls.length);
+            uint256 w;
+            uint256 r;
+            uint256 count;
+            uint256 staticEnd;
+            bytes32 staticRoot;
+            for (uint256 i; i < calls.length; ++i) {
+                TreeCall calldata c = calls[i];
+                if (c.parent == 0) {
+                    if (c.isStatic) {
+                        staticRoot = b.staticEntries[r++].expectedRoots[0].root;
+                        staticEnd = i + 1;
+                    } else {
+                        staticEnd = 0;
+                        expandEntry(b.entries[w++], calls, i + 1);
+                    }
+                } else if (staticEnd != 0 && c.fromEthereum) {
+                    staticEnd = i + 1;
+                }
+                if (staticEnd == i + 1) {
+                    StaticExecutionEntry memory row;
+                    row.expectedRoots = new ExpectedRootPerRollup[](1);
+                    row.expectedRoots[0] = ExpectedRootPerRollup(rid, staticRoot);
+                    row.proxyEntryHash = identity(c);
+                    row.destinationRollupId = rid;
+                    row.success = true;
+                    row.returnData = c.result;
+                    (row.l2ToL1Calls, row.rollingHash) = staticChildren(calls, i + 1);
+                    statics[count++] = row;
+                }
+            }
+            assembly ("memory-safe") { mstore(statics, count) }
+            b.staticEntries = statics;
+        } else {
+            expandEntry(b.entries[0], calls, 0);
+        }
+        b.callData = abi.encode(block.chainid, address(composer), op, outer, calls);
+    }
+
+    function identity(TreeCall calldata c) private view returns (bytes32) {
+        address alias_ = virtualAddress(c.noirApp);
+        return c.fromEthereum
+            ? crossChainCallHash(c.isStatic, c.evmApp, 0, alias_, rid, 0, c.data)
+            : crossChainCallHash(c.isStatic, alias_, rid, c.evmApp, 0, 0, c.data);
+    }
+
+    function asL1Call(TreeCall calldata c) private view returns (L2ToL1Call memory) {
+        return L2ToL1Call({gas: 0, revertNextNCalls: 0, isStatic: c.isStatic, sourceAddress: virtualAddress(c.noirApp),
+            sourceRollupId: rid, targetAddress: c.evmApp, value: 0, data: c.data});
+    }
+
+    function expandEntry(ExecutionEntry memory e, TreeCall[] calldata calls, uint256 parent) private view {
+        Fold memory f = Fold(RollingHashBuilder.entryBegin(e.rollupUpdates, e.proxyEntryHash), 0,
+            new ExpectedL1ToL2Call[](calls.length));
+        e.l2ToL1Calls = foldL1Children(f, calls, parent);
+        e.rollingHash = f.hash;
+        uint256 count = f.count;
+        ExpectedL1ToL2Call[] memory nested = f.nested;
+        assembly ("memory-safe") { mstore(nested, count) }
+        e.expectedL1ToL2Calls = nested;
+    }
+
+    function foldL1Children(Fold memory f, TreeCall[] calldata calls, uint256 parent)
+        private view returns (L2ToL1Call[] memory list)
+    {
+        list = new L2ToL1Call[](calls.length);
+        uint256 n;
+        for (uint256 i = parent; i < calls.length; ++i) {
+            TreeCall calldata c = calls[i];
+            if (c.parent != parent) continue;
+            list[n++] = asL1Call(c);
+            f.hash = RollingHashBuilder.appendCallBegin(f.hash, identity(c));
+            appendAztecCallbacks(f, calls, i + 1);
+            f.hash = RollingHashBuilder.appendCallEnd(f.hash, true, c.result);
+        }
+        assembly ("memory-safe") { mstore(list, n) }
+    }
+
+    function staticChildren(TreeCall[] calldata calls, uint256 parent)
+        private view returns (L2ToL1Call[] memory list, bytes32 hash)
+    {
+        list = new L2ToL1Call[](calls.length);
+        uint256 n;
+        for (uint256 i = parent; i < calls.length; ++i) {
+            if (calls[i].parent != parent) continue;
+            list[n++] = asL1Call(calls[i]);
+            hash = keccak256(abi.encodePacked(hash, true, calls[i].result));
+        }
+        assembly ("memory-safe") { mstore(list, n) }
+    }
+
+    function appendAztecCallbacks(Fold memory f, TreeCall[] calldata calls, uint256 parent) private view {
+        for (uint256 i = parent; i < calls.length; ++i) {
+            TreeCall calldata c = calls[i];
+            if (c.parent != parent) continue;
+            bytes32 hash = identity(c);
+            uint256 slot = f.count++;
+            ExpectedL1ToL2Call memory row;
+            row.expectedL1toL2Hash = expectedL1toL2Hash(hash, f.hash);
+            row.success = true;
+            row.returnData = c.result;
+            if (c.isStatic) {
+                (row.l2ToL1Calls, row.revertedOrStaticRollingHash) = staticChildren(calls, i + 1);
+                // Static callback verification has its own accumulator.
+                // Further static reentries match the same live entry hash.
+                for (uint256 k = i + 1; k < calls.length; ++k) {
+                    if (calls[k].parent == i + 1) appendAztecCallbacks(f, calls, k + 1);
+                }
+            } else {
+                f.hash = RollingHashBuilder.appendNestedBegin(f.hash, hash);
+                row.l2ToL1Calls = foldL1Children(f, calls, i + 1);
+                f.hash = RollingHashBuilder.appendNestedEnd(f.hash);
+            }
+            f.nested[slot] = row;
+        }
     }
 
     function buildBatch(

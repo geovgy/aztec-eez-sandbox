@@ -13,7 +13,7 @@ export LOG_LEVEL ?= warn
 export RAYON_NUM_THREADS ?= 1
 export UV_THREADPOOL_SIZE ?= 2
 
-.PHONY: help bootstrap build typecheck eez-reference network-up counter-demo network-down test-e2e
+.PHONY: help bootstrap build typecheck eez-reference network-up counter-demo network-down test-e2e test-call-tree
 
 help:
 	@printf 'Aztec EEZ Sandbox\n\n'
@@ -31,6 +31,7 @@ help:
 	  'make eez-register REQUEST=pair.json' 'Register an explicit-route pair from JSON' \
 	  './eez compose --file request.json' 'Submit a saved outer call' \
 	  'make test-e2e' 'Run the sandbox end-to-end tests' \
+	  'make test-call-tree' 'Verify nested EEZ calls from both chains' \
 	  'make test-routes' 'Test discovery, explicit routes and receipt recovery' \
 	  'make eez-reference' 'Run the upstream EEZ scenarios'
 
@@ -58,6 +59,10 @@ counter-demo: eez-up
 
 test-e2e: network-up
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/e2e.ts
+
+test-call-tree: eez-up
+	cd tests/call-tree/noir && aztec compile
+	flock "$(EEZ_RUN_DIR)/operation.lock" node tests/call-tree/test.ts
 
 network-down:
 	bash scripts/network.sh down

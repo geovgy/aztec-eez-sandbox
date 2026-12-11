@@ -1,7 +1,11 @@
 import { decodeFunctionData, encodeFunctionData, getAbiItem, keccak256, type Address, type Hex, TransactionNotFoundError, zeroHash } from 'viem';
-import { ethereum, ethereumAccount, ethereumAccounts, evmWallet, nativeABI, settlementABI, signedBatchCalldata, signer } from './ethereum.ts';
+import { ethereum, ethereumAccount, ethereumAccounts, evmWallet, nativeABI, settlementABI, signedBatchCalldata, signedBundleCalldata, signer } from './ethereum.ts';
+import { submitStaticBundle } from './l1-bundle.ts';
+import { recoverBundleApplication } from './settled-request.ts';
 import { has, read, save } from './state.ts';
 import type { BatchLeg } from './custom.ts';
+import type { TreeCall } from './call-tree.ts';
+import type { OuterCall } from './discovery.ts';
 import type { Route } from './custom-codec.ts';
 
 export type ReadAnchor = { id: Hex; checkpoint: bigint; archive: Hex };
@@ -16,7 +20,8 @@ export async function recoverStaticRead(id: Hex) {
   } as const;
   const logs = await rpc.getLogs({ ...query, event: getAbiItem({ abi: settlementABI(), name: 'StaticReadSettled' }) });
   const batchLogs = read('network').customProtocolVersion >= 3
-    ? await rpc.getLogs({ ...query, event: getAbiItem({ abi: settlementABI(), name: 'StaticBatchSettled' }) }) : [];
+    ? await rpc.getLogs({ ...query, address: d.bundlePoster ? [d.settlement, d.bundlePoster] : d.settlement,
+      event: getAbiItem({ abi: settlementABI(), name: 'StaticBatchSettled' }) }) : [];
   const matches = [...logs, ...batchLogs];
   if (!matches.length) return undefined;
   if (matches.length !== 1) throw Error('More than one static read for operation ' + id);
@@ -29,8 +34,25 @@ export async function recoverStaticRead(id: Hex) {
   const receipt = {
     id, status: 'settled' as const, ...('results' in log.args ? { results: log.args.results } : { result: log.args.result }), ethereumTx: log.transactionHash,
     ethereumBlock: log.blockNumber.toString(), checkpoint: checkpoint.toString(), archive,
+    ...await recoverBundleApplication(await rpc.getTransactionReceipt({ hash: log.transactionHash }), id),
   };
   save('receipt-' + id, receipt);
+  return receipt;
+}
+
+export async function submitComposedStaticBundle(anchor: ReadAnchor, calls: TreeCall[], request: OuterCall, sender: Address) {
+  const op = { ...anchor, previousEEZRoot: anchor.archive, parentArchive: zeroHash, aztecTx: zeroHash,
+    fromEthereum: true, failAfterReturn: false, result: 0 };
+  const data = await signedBundleCalldata(op, calls, sender, request.to, request.data);
+  try {
+    await submitStaticBundle(data);
+  } catch (error) {
+    const failure = { id: anchor.id, reason: error instanceof Error ? error.message : String(error) };
+    save('failed-' + anchor.id, failure);
+    return { status: 'reverted' as const, ...failure };
+  }
+  const receipt = await recoverStaticRead(anchor.id);
+  if (!receipt) throw Error('Missing static bundle settlement');
   return receipt;
 }
 

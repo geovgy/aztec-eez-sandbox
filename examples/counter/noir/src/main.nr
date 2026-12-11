@@ -12,7 +12,7 @@ pub contract Counter {
     #[storage]
     struct Storage<Context> {
         inbound_router: PublicImmutable<AztecAddress, Context>,
-        source_router: PublicImmutable<AztecAddress, Context>,
+        owner: PublicImmutable<AztecAddress, Context>,
         ethereum_proxy: PublicImmutable<AztecAddress, Context>,
         value: PublicMutable<u32, Context>,
         stored: PublicMutable<u32, Context>,
@@ -20,9 +20,9 @@ pub contract Counter {
 
     #[external("public")]
     #[initializer]
-    fn constructor(inbound_router: AztecAddress, source_router: AztecAddress, ethereum_proxy: AztecAddress) {
+    fn constructor(inbound_router: AztecAddress, owner: AztecAddress, ethereum_proxy: AztecAddress) {
         self.storage.inbound_router.initialize(inbound_router);
-        self.storage.source_router.initialize(source_router);
+        self.storage.owner.initialize(owner);
         self.storage.ethereum_proxy.initialize(ethereum_proxy);
         self.storage.value.write(7);
     }
@@ -41,7 +41,7 @@ pub contract Counter {
 
     #[external("public")]
     fn increment_ethereum_and_store() {
-        assert(self.msg_sender() == self.storage.source_router.read(), "composer only");
+        assert(self.msg_sender() == self.storage.owner.read(), "owner only");
         let proxy = EthereumProxy::at(self.storage.ethereum_proxy.read());
         let result = self.call(proxy.call_ethereum(0xd09de08a, [0; 17]));
         let value = result[2] as u32;

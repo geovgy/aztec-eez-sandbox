@@ -19,7 +19,7 @@ const server = await startHttpRpcServer(
   { host: '127.0.0.1', port: 0 },
 );
 save('network', {
-  customProtocolVersion: 6,
+  customProtocolVersion: 10,
   sameBlockMockProof: true,
   l1: net.l1RpcUrl,
   l2: 'http://127.0.0.1:' + server.port,

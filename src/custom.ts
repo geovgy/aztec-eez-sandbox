@@ -4,15 +4,17 @@ import { BatchCall, Contract } from '@aztec-labs/aztec.js/contracts';
 import { APP_MAX_CALLS } from '@aztec-labs/entrypoints/encoding';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
-import { decodeAbiParameters, encodeAbiParameters, getAddress, padHex, type Hex, keccak256, parseAbiParameters, slice } from 'viem';
+import { decodeAbiParameters, getAddress, type Hex, parseAbiParameters } from 'viem';
 import { type AztecSession, checkpointWait } from './aztec.ts';
-import { submitStaticRead } from './static-read.ts';
+import { submitComposedStaticBundle, submitStaticRead } from './static-read.ts';
 import { deployer, ethereum, ethereumAccount, evmWallet, settlementABI, user } from './ethereum.ts';
 import { artifact, has, read, root, save } from './state.ts';
 import { awaitOutcome, existingOperation, newId } from './operations.ts';
-import { discover, type OuterCall } from './discovery.ts';
+import { withEthereumReplay, type OuterCall } from './discovery.ts';
+import { discoverTree } from './call-tree.ts';
 import { routeCallback, type CustomIdentity } from './settled-request.ts';
-import { callFields, hexBytes, noirAddress, pack, pair, type Route, senderAddress, unpack } from './custom-codec.ts';
+import { callFields, hexBytes, noirAddress, pack, pair, type Route, senderAddress, unpack, virtualAddress } from './custom-codec.ts';
+import { aztecTree, sourceRouter } from './replies.ts';
 
 const routerArtifact = () =>
   loadContractArtifact(JSON.parse(readFileSync(
@@ -21,7 +23,7 @@ const routerArtifact = () =>
   )));
 
 export async function enableCustom(az: AztecSession) {
-  if (![1, 2, 3, 4, 5, 6].includes(read('network').customProtocolVersion)) {
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(read('network').customProtocolVersion)) {
     throw Error(
       'This network predates custom routing. Start a fresh network with EEZ_RUN_DIR=.state/custom make eez-up',
     );
@@ -31,7 +33,13 @@ export async function enableCustom(az: AztecSession) {
       .send({ from: az.operator, wait: checkpointWait });
     save('custom', { router: contract.address.toString() });
   }
-  return read('custom').router as Hex;
+  const router: Hex = read('custom').router;
+  // The inbound router is now part of the deterministic SourceRouter
+  // constructor. Keep it with the network metadata used for cold recovery.
+  const deployment = read('deployment');
+  if (deployment.inboundRouter !== router) save('deployment', { ...deployment, inboundRouter: router });
+  if (read('network').customProtocolVersion >= 10) await sourceRouter(az, true);
+  return router;
 }
 
 function composer() {
@@ -80,9 +88,6 @@ export function requireDiscovery() {
   }
 }
 
-function virtualAddress(noirApp: Hex) {
-  return slice(keccak256(encodeAbiParameters([{ type: 'bytes32' }], [noirApp])), 12);
-}
 
 async function proxyFor(noirApp: Hex) {
   return ethereum().readContract({
@@ -259,43 +264,36 @@ export async function quoteEthereum(calls: (Pick<Call, 'noirApp' | 'evmApp' | 'd
 type Router = Awaited<ReturnType<typeof customRouter>>;
 type Incoming = Pick<Route, 'noirApp' | 'evmApp' | 'data'> & { isStatic?: boolean };
 
-function incomingBatch(az: AztecSession, router: Router, id: Hex, calls: Incoming[]) {
-  const staticOnly = calls.every(call => call.isStatic);
-  return new BatchCall(az.wallet, calls.map(call => deliverAztec(router, id, call, staticOnly)));
-}
-
 export async function compose(az: AztecSession, outer: OuterCall, operation?: Hex, requestedSender?: Hex) {
-  requireDiscovery();
+  if (!(read('network').customProtocolVersion >= 10)) {
+    throw Error('Composition requires a version 10 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
+  }
   const sender = resolveRequestedSender(az, true, requestedSender);
+  const bundleSender = sender ?? hexBytes(user.address, 'sender');
   const id = operationId(operation);
   const request = { to: getAddress(outer.to), data: hexBytes(outer.data, 'outer calldata') };
-  const existing = await existingOperation(az, id, request, operation !== undefined, sender);
+  const existing = await existingOperation(az, id, request, operation !== undefined, bundleSender);
   if (existing.receipt) return existing.receipt;
-  const router = await customRouter(az);
+  const tree = await aztecTree(az, id);
   let intent = existing.intent;
   if (!intent) {
     const before = await az.node.getBlock('proposed');
-    const calls = await discover(request, async steps => {
-      const simulation = await incomingBatch(az, router, id, steps).simulate({ from: az.operator });
-      return simulation.result.map((row: {result: bigint[]}) => unpack(row.result));
-    });
+    const calls = await withEthereumReplay(request, bundleSender, inspect => discoverTree(true, inspect, tree.inspect));
     if (!before || !(await az.node.getBlock('proposed'))?.hash.equals(before.hash)) {
       throw Error('Aztec state changed during discovery. Retry the outer call');
     }
     const staticOnly = calls.every(call => call.isStatic);
-    if (sender && !staticOnly) throw relayedSenderError();
-    const userSignature = staticOnly ? '0x' : await user.sign({ hash: await ethereum().readContract({
-      ...composer(), functionName: 'composedIntentHash', args: [id, padHex(request.to, { size: 32 }), calls],
-    }) });
-    intent = { id, request, sender, outer: request.to, calls, fromEthereum: true, result: 0, failAfterReturn: false, userSignature,
+    intent = { id, request, sender, bundleSender, outer: request.to, tree: calls, fromEthereum: true,
+      result: 0, failAfterReturn: false,
       readAnchor: staticOnly ? { id, checkpoint: before.checkpointNumber, archive: before.archive.root.toString() } : undefined };
     save('intent-' + id, intent);
   }
   if (intent.readAnchor) {
-    return submitStaticRead({ ...intent.readAnchor, checkpoint: BigInt(intent.readAnchor.checkpoint) }, intent.calls, request.to, sender);
+    const anchor = { ...intent.readAnchor, checkpoint: BigInt(intent.readAnchor.checkpoint) };
+    return submitComposedStaticBundle(anchor, intent.tree, request, bundleSender);
   }
-  const batch = incomingBatch(az, router, id, intent.calls.map((leg: BatchLeg) => ({ ...leg.route, isStatic: leg.isStatic })));
-  await az.signAndSubmit(id, () => batch.send({ from: az.operator, wait: 'NO_WAIT' }));
+  const tx = await tree.build(intent.tree);
+  await az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from: az.operator, wait: 'NO_WAIT' }));
   return await awaitOutcome(az, id);
 }
 

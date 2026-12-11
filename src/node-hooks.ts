@@ -1,13 +1,14 @@
 import { registerHooks } from 'node:module';
 
 const integration = new URL('./publisher.ts', import.meta.url).href;
+const bundle = new URL('./l1-bundle.ts', import.meta.url).href;
 function replaceOnce(source: string, before: string, after: string) {
   if (
     !source.includes(before) ||
     source.indexOf(before) !== source.lastIndexOf(before)
   )
     throw Error(
-      'Pinned Aztec 6.0.0 publisher differs from the supported build',
+      'Pinned Aztec 6.0.0 node differs from the supported build',
     );
   return source.replace(before, after);
 }
@@ -16,6 +17,25 @@ registerHooks({
     const loaded = next(url, context);
     if (loaded instanceof Promise)
       throw Error('Expected synchronous Node module loader');
+    if (url.endsWith('/aztec-node/dest/aztec-node/node_public_calls_simulator.js')) {
+      // The SDK defaults to five collected frames. Discovery needs the
+      // deepest structured probe reply, even though its execution is dry.
+      // This changes RPC trace collection, not the AVM execution limits.
+      const line = 'maxDebugLogMemoryReads: this.config.rpcSimulatePublicMaxDebugLogMemoryReads';
+      return { ...loaded, source: replaceOnce(String(loaded.source), line,
+        line + ', maxCallStackDepth: 80, maxCallStackItems: 512, maxCalldataSizeInFields: 1024') };
+    }
+    if (url.endsWith('/ethereum/dest/test/start_anvil.js')) {
+      const line = "args.push('--hardfork', hardfork);";
+      return { ...loaded, source: replaceOnce(String(loaded.source), line, line + "\n        args.push('--order', 'fifo');") };
+    }
+    if (url.endsWith('/ethereum/dest/l1_tx_utils/l1_tx_utils.js')) {
+      const send = 'txHash = await this.client.sendRawTransaction({\n                    serializedTransaction: signedRequest\n                });';
+      return { ...loaded, source: replaceOnce(String(loaded.source), send,
+        'txHash = await (await import(' + JSON.stringify(bundle) + ')).sendPublisherTransaction(' +
+        'signedRequest, request, { account, nonce, gasLimit }, () => this.client.sendRawTransaction({ serializedTransaction: signedRequest }));',
+      ) };
+    }
     if (
       url.endsWith('/sequencer-client/dest/publisher/sequencer-publisher.js')
     ) {

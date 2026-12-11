@@ -32,7 +32,7 @@ jq --arg sender "$aztec_sender" '. + {$sender}' "$active/latest-pair/to-ethereum
 # The Ethereum signer, nonce and fees belong to the selected wallet, not the publisher.
 balance=$("$cast" balance --rpc-url "$rpc" "$eth_sender")
 receipt=$(./eez compose --sender "$eth_sender" "$evm" 'readRemote()')
-hash=$(jq -er 'select(.status == "settled" and .aztecTx == null) | .ethereumTx' <<<"$receipt")
+hash=$(jq -er 'select(.status == "settled" and .aztecTx == null) | .applicationTx' <<<"$receipt")
 "$cast" rpc --rpc-url "$rpc" eth_getTransactionByHash "$hash" |
   jq -e --arg sender "$eth_sender" '(.from | ascii_downcase) == $sender' >/dev/null
 [[ $("$cast" balance --rpc-url "$rpc" "$eth_sender") != "$balance" ]]
@@ -44,8 +44,10 @@ EEZ_STATE="$tmp/clean" ./eez compose --file "$tmp/retry.json" |
   jq -e --argjson original "$receipt" '. == $original' >/dev/null
 if error=$(./eez compose --sender "$first" --file "$tmp/retry.json" 2>&1); then exit 1; fi
 [[ "$error" == *'different senders'* ]]
-if error=$(./eez compose --sender "$eth_sender" "$evm" 'buy(uint256,uint256)' 7 21 2>&1); then exit 1; fi
-[[ "$error" == *'cannot pay for a sequencer-published settlement'* ]]
+receipt=$(./eez compose --sender "$eth_sender" "$evm" 'buy(uint256,uint256)' 7 21)
+hash=$(jq -er 'select(.status == "settled" and .aztecTx != null) | .applicationTx' <<<"$receipt")
+"$cast" rpc --rpc-url "$rpc" eth_getTransactionByHash "$hash" |
+  jq -e --arg sender "$eth_sender" '(.from | ascii_downcase) == $sender' >/dev/null
 if error=$(./eez compose --sender 0x1111111111111111111111111111111111111111 "$evm" 'readRemote()' 2>&1); then exit 1; fi
 [[ "$error" == *'funded Ethereum wallet known to this sandbox'* ]]
 

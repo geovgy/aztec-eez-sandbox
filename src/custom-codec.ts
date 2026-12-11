@@ -1,4 +1,4 @@
-import { type Address, getAddress, type Hex, isAddress } from 'viem';
+import { type Address, getAddress, type Hex, isAddress, keccak256, slice } from 'viem';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 
 export type Route = {
@@ -8,6 +8,11 @@ export type Route = {
   result: Hex;
   callback: Hex;
 };
+
+// The EEZ L1 registry represents the full Noir address by its hashed 20-byte alias.
+export function virtualAddress(noirApp: Hex) {
+  return slice(keccak256(noirApp), 12);
+}
 
 export function hexBytes(value: unknown, name: string): Hex {
   if (typeof value !== 'string' || !/^0x(?:[a-f0-9]{2})*$/i.test(value)) {
@@ -75,7 +80,7 @@ export function callFields(data: Hex) {
   return { selector: BigInt(data.slice(0, 10)), args: pack(('0x' + data.slice(10)) as Hex) };
 }
 
-export function matchesRouterLog(fields: bigint[], route: Route) {
+export function matchesRouterLog(fields: bigint[], route: Omit<Route, 'callback'>) {
   const { selector, args } = callFields(route.data);
   const expected = [
     BigInt(route.noirApp),

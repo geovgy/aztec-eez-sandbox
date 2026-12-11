@@ -5,7 +5,7 @@ pub contract EEZRouter {
     use aztec::{
         context::gas::GasOpts,
         macros::{functions::{external, initializer, internal, view}, storage::storage},
-        protocol::{abis::function_selector::FunctionSelector, address::AztecAddress, hash::poseidon2_hash, traits::ToField},
+        protocol::{abis::function_selector::FunctionSelector, address::AztecAddress, hash::poseidon2_hash, traits::{FromField, ToField}},
         state_vars::PublicMutable,
     };
 
@@ -14,6 +14,7 @@ pub contract EEZRouter {
         operator: PublicMutable<AztecAddress, Context>,
         user: PublicMutable<AztecAddress, Context>,
         alternate: PublicMutable<AztecAddress, Context>,
+        source_router: PublicMutable<AztecAddress, Context>,
         active: PublicMutable<AztecAddress, Context>,
         operation: PublicMutable<Field, Context>,
         response: PublicMutable<[Field; 17], Context>,
@@ -32,12 +33,42 @@ pub contract EEZRouter {
     #[external("public")]
     fn deliver(id: Field, app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         assert(self.msg_sender() == self.storage.operator.read(), "operator only");
+        self.internal.deliver_call(id, app, sender, selector, args)
+    }
+
+    #[external("public")]
+    fn bind_tree_source(source: AztecAddress) {
+        assert(self.msg_sender() == self.storage.operator.read(), "operator only");
+        assert((source.to_field() != 0) & (self.storage.source_router.read().to_field() == 0), "invalid tree source");
+        self.storage.source_router.write(source);
+    }
+
+    #[external("public")]
+    #[view]
+    fn tree_source() -> AztecAddress { self.storage.source_router.read() }
+
+    // Preserve the receiver ABI and authenticated immediate caller for tree
+    // deliveries. The AVM propagates the static flag down into the handler.
+    #[external("public")]
+    fn deliver_tree(app: Field, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+        assert(self.msg_sender() == self.storage.source_router.read(), "tree source only");
+        self.internal.invoke_receiver(AztecAddress::from_field(app), sender, selector, args)
+    }
+
+    #[internal("public")]
+    fn deliver_call(id: Field, app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+        let result = self.internal.invoke_receiver(app, sender, selector, args);
+        self.context.emit_public_log_unsafe(0x45455a02, [id, 1, app.to_field(), sender, selector as Field].concat(args).concat(result));
+        result
+    }
+
+    #[internal("public")]
+    fn invoke_receiver(app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         let method = comptime { FunctionSelector::from_signature("eez_receive(Field,u32,[Field;17])") };
         let raw = self.context.call_public_function(app, method, [sender, selector as Field].concat(args), GasOpts::default());
         assert(raw.len() == 17, "expected EEZ response buffer");
         let mut result = [0; 17];
         for i in 0..17 { result[i] = raw[i]; }
-        self.context.emit_public_log_unsafe(0x45455a02, [id, 1, app.to_field(), sender, selector as Field].concat(args).concat(result));
         result
     }
 

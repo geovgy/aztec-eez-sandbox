@@ -124,6 +124,9 @@ try {
     user.address,
     ethereumAccounts().map(account => account.address),
   ]);
+  const bundlePoster = await deploy('LocalBundlePoster', [settlement]);
+  await receipt(await wallet.writeContract({ address: settlement, abi: settlementABI(),
+    functionName: 'setBundlePoster', args: [bundlePoster] }));
   const contractInfo = {
     address: settlement,
     abi: artifact('LocalComposer').abi,
@@ -140,6 +143,7 @@ try {
     verifier,
     manager,
     settlement,
+    bundlePoster,
     counter,
     caller,
     initial,

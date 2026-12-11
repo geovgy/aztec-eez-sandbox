@@ -1,5 +1,6 @@
-import { verifyRequestInput, type RequestIdentity } from './settled-request.ts';
+import { recoverBundleApplication, verifyRequestInput, type RequestIdentity } from './settled-request.ts';
 import { recoverRevertedRead, recoverStaticRead, submitSignedRead } from './static-read.ts';
+import { withL1Lock } from './l1-bundle.ts';
 import type { AztecSession } from './aztec.ts';
 import type { Address, Hex, TransactionSerialized } from 'viem';
 import { randomBytes } from 'node:crypto';
@@ -49,6 +50,14 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex, { include
   if (!/^0x[0-9a-f]{64}$/i.test(id))
     throw Error('Expected a 32-byte hex operation ID');
   id = id.toLowerCase() as Hex;
+  // Never report receipts from Anvil's candidate block while the strict
+  // builder is still checking it and may restore its snapshot.
+  return read('deployment').bundlePoster
+    ? withL1Lock(() => recoverAtHead(az, id, includeMinedFailures))
+    : recoverAtHead(az, id, includeMinedFailures);
+}
+
+async function recoverAtHead(az: Pick<AztecSession, 'node'>, id: Hex, includeMinedFailures: boolean) {
   const d = read('deployment'),
     rpc = ethereum();
   const query = {
@@ -62,7 +71,8 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex, { include
   const [counter, custom, batches] = await Promise.all([
     rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'Settled' }) }),
     rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'CustomSettled' }) }),
-    read('network').customProtocolVersion >= 3 ? rpc.getLogs({ ...query, event: getAbiItem({ abi, name: 'BatchSettled' }) }) : [],
+    read('network').customProtocolVersion >= 3 ? rpc.getLogs({ ...query, address: d.bundlePoster ? [d.settlement, d.bundlePoster] : d.settlement,
+      event: getAbiItem({ abi, name: 'BatchSettled' }) }) : [],
   ]);
   const logs = [...counter, ...custom, ...batches];
   if (!logs.length) {
@@ -123,6 +133,7 @@ export async function recover(az: Pick<AztecSession, 'node'>, id: Hex, { include
     checkpoint: a.checkpoint.toString(),
     ...(mockProof && { mockProofLogIndex: mockProof.logIndex }),
     archive: a.archive,
+    ...await recoverBundleApplication(receipt, id),
   };
   save('receipt-' + id, result);
   return result;
@@ -142,7 +153,9 @@ async function reconcileMissingIntent(az: AztecSession, id: Hex, request: Reques
   if (receipt) {
     const tx = await rpc.getTransaction({ hash: receipt.ethereumTx });
     await verifyRequestInput(az, id, request, tx.to, tx.input);
-    if ('aztecTx' in receipt) {
+    if ('applicationSender' in receipt && receipt.applicationSender) {
+      if (receipt.applicationSender !== (sender ?? l1User.address).toLowerCase()) throw Error('Operation ID conflict (sender)');
+    } else if ('aztecTx' in receipt) {
       if (sender?.length === 42) throw Error('An Ethereum sender cannot pay for a sequencer-published settlement');
     } else if (tx.from.toLowerCase() !== (sender ?? l1User.address).toLowerCase()) {
       throw Error('Operation ID conflict (sender)');
@@ -179,11 +192,13 @@ export async function resumeSubmitted(az: AztecSession, id: Hex) {
 export async function existingOperation(az: AztecSession, id: Hex, request: RequestIdentity, suppliedId: boolean, sender?: Hex) {
   if (!has('intent-' + id)) return { receipt: await reconcileMissingIntent(az, id, request, suppliedId, sender) };
   const intent = read('intent-' + id);
-  const original = intent.route || intent.calls ? intent.request : {
+  const original = intent.route || intent.calls || intent.tree ? intent.request : {
     fromEthereum: intent.fromEthereum, failAfterReturn: intent.failAfterReturn,
   };
   if (!isDeepStrictEqual(original, request)) throw Error('Operation ID conflict');
-  if (sender?.length === 42 && !intent.readAnchor) throw Error('An Ethereum sender cannot pay for a sequencer-published settlement');
+  if (sender?.length === 42 && !intent.readAnchor && !intent.bundleSender) {
+    throw Error('An Ethereum sender cannot pay for a sequencer-published settlement');
+  }
   const defaultSender = (sender ?? intent.sender)?.length === 66 ? az.user.toString() : l1User.address.toLowerCase();
   if ((intent.sender ?? defaultSender) !== (sender ?? defaultSender)) throw Error('Operation ID conflict (sender)');
   const receipt = await recover(az, id);
