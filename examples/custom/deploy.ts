@@ -25,7 +25,7 @@ export async function deployNoirBook(az: AztecSession, evmApp: Address, ethereum
 export async function deployBooks(az: AztecSession) {
   const solidity = JSON.parse(readFileSync(join(root, 'out/PriceBook.sol/PriceBook.json'), 'utf8'));
   const tx = await evmWallet().deployContract({
-    abi: solidity.abi, bytecode: solidity.bytecode.object, args: [read('deployment').settlement],
+    abi: solidity.abi, bytecode: solidity.bytecode.object,
   });
   const receipt = await ethereum().waitForTransactionReceipt({ hash: tx });
   assert.ok(receipt.status === 'success' && receipt.contractAddress, 'Solidity deployment failed');

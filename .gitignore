@@ -6,5 +6,6 @@ cache/
 noir/target/
 custom-router/target/
 examples/*/noir/target/
+tests/*/noir/target/
 discovery-router/target/
 ethereum-proxy/target/

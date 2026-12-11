@@ -1,0 +1,141 @@
+import type { Address, Hex } from 'viem';
+import { callFields, pack } from './custom-codec.ts';
+
+// Row IDs are one-based preorder offsets. Zero represents the user's local
+// transaction, not a call across chains.
+export const MAX_CROSSINGS = 16;
+export type CallIdentity = {
+  fromEthereum: boolean;
+  noirApp: Hex;
+  evmApp: Address;
+  data: Hex;
+  isStatic: boolean;
+};
+export type CallOutcome = { result: Hex; success: boolean; aztecRevert?: Hex[] };
+// Each bit identifies one caught source-chain frame among this row's
+// siblings. Bits are allocated outer-first and stay set for the span.
+export type UnquotedCall = CallIdentity & { parent: number; rollback: number; replayOf?: number } & Partial<CallOutcome>;
+export type TreeCall = UnquotedCall & CallOutcome;
+export type Probe = ({ missing: CallIdentity } | { retry: number } | CallOutcome | { done: true }) & { rollbacks?: number[] };
+export type Inspect = (plan: readonly UnquotedCall[], focus: number) => Promise<Probe>;
+
+export function children<T extends { parent: number }>(plan: readonly T[], parent: number) {
+  return plan.flatMap((call, i) => call.parent === parent ? [{ call, id: i + 1 }] : []);
+}
+
+export function subtreeEnd(plan: readonly { parent: number }[], id: number) {
+  let i = id;
+  while (i < plan.length && plan[i].parent >= id) ++i;
+  return i;
+}
+
+export function staticRoot(plan: readonly UnquotedCall[], id: number) {
+  while (plan[id - 1].parent && plan[plan[id - 1].parent - 1].isStatic) id = plan[id - 1].parent;
+  return id;
+}
+
+// Static reads share a lookup window until a successful mutable sibling
+// changes it. A write in a scope already rolled back is not part of it.
+export function staticReplyWindows(plan: readonly UnquotedCall[]) {
+  const windows = new Map<number, { afterWrite: number; candidates: number[] }>();
+  const groups = new Map<string, number[]>();
+  plan.forEach((call, i) => {
+    if (!call.isStatic || call.fromEthereum) return;
+    let afterWrite = 0;
+    for (let j = 0; j < i; ++j) {
+      const prior = plan[j];
+      if (prior.parent === call.parent && !prior.isStatic && prior.success &&
+          (prior.rollback & call.rollback) === prior.rollback) afterWrite = j + 1;
+    }
+    const key = [call.parent, afterWrite, call.noirApp, call.evmApp, call.data].join('/').toLowerCase();
+    const candidates = groups.get(key) ?? [];
+    if (call.replayOf === undefined) candidates.push(i + 1);
+    groups.set(key, candidates);
+    windows.set(i + 1, { afterWrite, candidates });
+  });
+  return windows;
+}
+
+// Canonicalize the local VM's frame IDs into bits for the crossed calls.
+// Frames with exactly the same affected siblings need only one checkpoint.
+export function rollbackMasks(paths: readonly number[][], mutable: readonly boolean[]) {
+  const ranges = new Map<number, { start: number; end: number }>();
+  paths.forEach((path, i) => {
+    for (const frame of path) {
+      const range = ranges.get(frame);
+      if (range) range.end = i;
+      else ranges.set(frame, { start: i, end: i });
+    }
+  });
+  const masks = paths.map(() => 0);
+  const seen = new Set<string>();
+  for (const { start, end } of ranges.values()) {
+    if (!mutable.slice(start, end + 1).some(Boolean)) continue;
+    const key = start + '/' + end;
+    if (seen.has(key)) continue;
+    if (seen.size >= 31) throw Error('Too many EEZ rollback frames');
+    const bit = 1 << seen.size;
+    seen.add(key);
+    for (let i = start; i <= end; ++i) masks[i] |= bit;
+  }
+  return masks;
+}
+
+export function discardsAztecLogs(plan: readonly UnquotedCall[], index: number) {
+  if (plan[index].rollback) return true;
+  for (let parent = plan[index].parent; parent; parent = plan[parent - 1].parent) {
+    const ancestor = plan[parent - 1];
+    if (ancestor.rollback || (!ancestor.isStatic && ancestor.success === false)) return true;
+  }
+  return false;
+}
+
+export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: Inspect) {
+  const calls: UnquotedCall[] = [];
+  async function visit(focus: number, onEthereum: boolean): Promise<void> {
+    for (;;) {
+      const probe = await (onEthereum ? evm : aztec)(calls, focus);
+      const siblings = children(calls, focus);
+      if (probe.rollbacks) {
+        siblings.forEach(({ call }, i) => { call.rollback = probe.rollbacks?.[i] ?? 0; });
+      }
+      if ('done' in probe) {
+        if (focus !== 0) throw Error('Discovery did not complete the selected crossing');
+        return;
+      }
+      if ('result' in probe) {
+        if (focus === 0) throw Error('Unexpected result for the outer transaction');
+        pack(probe.result);
+        const { rollbacks: _, ...outcome } = probe;
+        Object.assign(calls[focus - 1], outcome);
+        return;
+      }
+      if ('retry' in probe) {
+        const source = calls[probe.retry - 1];
+        const end = subtreeEnd(calls, probe.retry);
+        const offset = calls.length + 1 - probe.retry;
+        const rollback = probe.rollbacks?.[siblings.length] ?? 0;
+        if (onEthereum || !source || source.parent !== focus || !source.rollback ||
+            source.result === undefined || (source.rollback & ~rollback) === 0) {
+          throw Error('Invalid EEZ retry after source rollback');
+        }
+        const replay = calls.slice(probe.retry - 1, end);
+        if (calls.length + replay.length > MAX_CROSSINGS) throw Error('EEZ retry exceeds the crossing limit');
+        calls.push(...replay.map((call, i) => ({ ...call, replayOf: call.replayOf ?? probe.retry + i,
+          parent: i ? call.parent + offset : focus, rollback: i ? call.rollback : rollback })));
+        continue;
+      }
+      if (calls.length === MAX_CROSSINGS) throw Error(`EEZ call tree exceeds ${MAX_CROSSINGS} crossings`);
+      if (probe.missing.fromEthereum !== onEthereum ||
+          (focus > 0 && calls[focus - 1].isStatic && !probe.missing.isStatic)) {
+        throw Error('Invalid direction or mutable call under a static EEZ frame');
+      }
+      callFields(probe.missing.data);
+      calls.push({ ...probe.missing, parent: focus, rollback: probe.rollbacks?.[siblings.length] ?? 0 });
+      await visit(calls.length, !onEthereum);
+    }
+  }
+  await visit(0, fromEthereum);
+  if (!calls.length) throw Error('The application made no EEZ proxy calls. Use the local chain RPC for this transaction');
+  return calls as TreeCall[];
+}

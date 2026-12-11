@@ -332,7 +332,9 @@ try {
       const retryCli = (payload: unknown, expectedExit = 0) => {
         const file = join(clean, 'request.json');
         writeFileSync(file, JSON.stringify(payload));
-        const result = spawnSync(process.execPath, [join(root, 'src/custom-cli.ts'), 'call', file], { env, encoding: 'utf8' });
+        const outer = payload && typeof payload === 'object' && 'to' in payload;
+        const args = outer ? ['compose', '--file', file] : ['call', file];
+        const result = spawnSync(process.execPath, [join(root, 'src/custom-cli.ts'), ...args], { env, encoding: 'utf8' });
         if (result.error) throw result.error;
         assert.equal(result.status, expectedExit, result.stderr);
         return JSON.parse(result.stdout);

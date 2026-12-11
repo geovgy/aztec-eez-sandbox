@@ -53,7 +53,7 @@ try {
   )));
   const target = await registerEthereumProxy(az, vault.address);
   const { contract: app } = await Contract.deploy(wallet, appArtifact, [
-    target.router, target.proxy, alice, tokenA.address, tokenB.address,
+    target.proxy, alice, tokenA.address, tokenB.address,
   ]).send(adminTx);
   const remote = await registerProxy(az, app.address.toString());
   await mined(await vault.write.bindProxy([remote.proxy]));
@@ -105,11 +105,11 @@ try {
   const checkpoint = await az.node.getCheckpointNumber();
   const failed = await composeAztec({
     ...az,
-    async signAndSubmit(id, submit) {
+    async signAndSubmit(id, submit, feePayer) {
       await mined(await pool.write.swap([100n, 181n]));
       assert.equal(await pool.read.quote([amount]), 48n);
       await assert.rejects(vault.simulate.swap([amount, firstQuote], { account: remote.proxy }), /minimum output/);
-      return az.signAndSubmit(id, submit);
+      return az.signAndSubmit(id, submit, feePayer);
     },
   }, remote.noirApp, await swap(firstQuote), staleId);
   assert.equal(failed.status, 'reverted');

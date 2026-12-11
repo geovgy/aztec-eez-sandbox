@@ -7,7 +7,7 @@ import { encodeFunctionData } from 'viem';
 import { aztec, checkpointWait } from './aztec.ts';
 import { composeAztec, noirCalldata, registerEthereumProxy } from './aztec-discovery.ts';
 import { compose, registerProxy, requireDiscovery } from './custom.ts';
-import { ethereum, evmWallet } from './ethereum.ts';
+import { ethereum, evmWallet, user } from './ethereum.ts';
 import { values } from './operations.ts';
 import { artifact, has, read, save } from './state.ts';
 
@@ -21,11 +21,11 @@ try {
   const caller = artifact('LocalCaller', 'LocalComposer');
   if (!has('counter-demo')) {
     const target = await registerEthereumProxy(az, d.counter);
-    const { contract } = await Contract.deploy(az.wallet, noir, [read('custom').router, target.router, target.proxy])
+    const { contract } = await Contract.deploy(az.wallet, noir, [read('custom').router, az.user, target.proxy])
       .send({ from: az.operator, wait: checkpointWait });
     const remote = await registerProxy(az, contract.address.toString());
     const hash = await evmWallet().deployContract({
-      abi: caller.abi, bytecode: caller.bytecode.object, args: [remote.proxy, d.settlement],
+      abi: caller.abi, bytecode: caller.bytecode.object, args: [remote.proxy, d.settlement, user.address],
     });
     const receipt = await ethereum().waitForTransactionReceipt({ hash });
     assert.ok(receipt.status === 'success' && receipt.contractAddress, 'Solidity caller deployment failed');

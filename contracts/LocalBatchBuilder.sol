@@ -2,12 +2,13 @@
 pragma solidity 0.8.34;
 
 import {EEZ, ProofSystemBatchPerVerificationEntries} from "eez/src/EEZ.sol";
-import {ExecutionEntry, RollupUpdate, L2ToL1Call, StaticExecutionEntry, ExpectedRootPerRollup} from "eez/src/interfaces/IEEZ.sol";
+import {ExecutionEntry, RollupUpdate, L2ToL1Call, StaticExecutionEntry, ExpectedRootPerRollup, ExpectedL1ToL2Call} from "eez/src/interfaces/IEEZ.sol";
 import {
     RollingHashBuilder,
     immediateSingleRollupBatch,
     noStaticEntries,
-    crossChainCallHash
+    crossChainCallHash,
+    expectedL1toL2Hash
 } from "eez/script/e2e/scenarios/shared/E2EHelpers.sol";
 
 interface ILocalRoutes {
@@ -47,6 +48,18 @@ abstract contract LocalRoutes {
     struct BatchLeg {
         Route route;
         bool isStatic;
+    }
+
+    struct TreeCall {
+        uint256 parent;
+        bool fromEthereum;
+        bytes32 noirApp;
+        address evmApp;
+        bytes data;
+        bytes result;
+        bool isStatic;
+        bool success;
+        uint32 rollback;
     }
 
     function virtualAddress(bytes32 noirApp) public pure returns (address) {
@@ -159,6 +172,267 @@ contract LocalBatchBuilder is LocalRoutes {
         b.callData = outer == bytes32(0) ? abi.encode(block.chainid, address(composer), op, calls)
             : abi.encode(block.chainid, address(composer), op, outer, calls);
         b.bindMsgSenderInPublicInput = true;
+    }
+
+    struct Fold {
+        bytes32 hash;
+        uint256 count;
+        ExpectedL1ToL2Call[] nested;
+    }
+
+    struct RollbackState {
+        uint32 active;
+        bytes32[31] checkpoint;
+    }
+
+    // Assign the state transition to the lookup key, not the occurrence.
+    // A caught rollback restores the queue cursor and root. An identical
+    // retry must therefore be able to consume the very same entry.
+    function rootTransitions(Operation calldata op, TreeCall[] calldata calls)
+        private view returns (bytes32[] memory before, bytes32[] memory after_)
+    {
+        before = new bytes32[](calls.length);
+        after_ = new bytes32[](calls.length);
+        bytes32 root = op.previousEEZRoot;
+        bytes32 finalLabel = root;
+        RollbackState memory state;
+        for (uint256 i; i < calls.length; ++i) {
+            TreeCall calldata c = calls[i];
+            if (c.parent != 0) continue;
+            root = atScope(state, c.rollback, root);
+            before[i] = root;
+            if (!c.isStatic && c.success) {
+                root = keccak256(abi.encode(address(composer), op.id, op.aztecTx, root, identity(c)));
+                if (c.rollback == 0) finalLabel = root;
+            }
+            after_[i] = root;
+        }
+        require(atScope(state, 0, root) == finalLabel, "unbalanced root rollback");
+        if (finalLabel != op.previousEEZRoot) {
+            for (uint256 i; i < calls.length; ++i) {
+                if (before[i] == finalLabel) before[i] = op.archive;
+                if (after_[i] == finalLabel) after_[i] = op.archive;
+            }
+        }
+    }
+
+    // Mirror the rollback of the source VM's queue cursor, root or rolling
+    // hash. Exiting an outer scope restores its state after any inner one.
+    function atScope(RollbackState memory state, uint32 next, bytes32 value) private pure returns (bytes32) {
+        if (state.active == next) return value;
+        uint32 leaving = state.active & ~next;
+        uint32 entering = next & ~state.active;
+        for (uint256 i = 31; i != 0;) {
+            --i;
+            if ((leaving & uint32(1 << i)) != 0) value = state.checkpoint[i];
+        }
+        for (uint256 i; entering != 0; ++i) {
+            uint32 bit = uint32(1 << i);
+            if ((entering & bit) == 0) continue;
+            state.checkpoint[i] = value;
+            entering &= ~bit;
+        }
+        state.active = next;
+        return value;
+    }
+
+    function assembleTree(Operation calldata op, TreeCall[] calldata calls, bytes32 outer)
+        external view returns (ProofSystemBatchPerVerificationEntries memory b)
+    {
+        require(outer != bytes32(0) && calls.length != 0 && calls.length <= 16, "invalid EEZ tree size");
+        uint256 parent;
+        uint256 roots;
+        for (uint256 i; i < calls.length; ++i) {
+            TreeCall calldata c = calls[i];
+            while (parent != 0 && parent != c.parent) parent = calls[parent - 1].parent;
+            require(parent == c.parent && c.noirApp != 0 && (c.fromEthereum || c.evmApp.code.length != 0) &&
+                c.data.length >= 4 && c.data.length <= 260 && c.result.length <= 256 &&
+                c.rollback < 1 << 31, "invalid EEZ call row");
+            if (parent == 0) {
+                require(c.fromEthereum == op.fromEthereum, "incorrect root direction");
+                ++roots;
+            } else {
+                require(c.fromEthereum != calls[parent - 1].fromEthereum &&
+                    (!calls[parent - 1].isStatic || c.isStatic), "invalid nested EEZ direction or mode");
+            }
+            if (c.fromEthereum) {
+                address proxy = registry.computeCrossChainProxyAddress(virtualAddress(c.noirApp), rid);
+                require(composer.noirForProxy(proxy) == c.noirApp, "unknown Aztec proxy");
+            }
+            parent = i + 1;
+        }
+        ExecutionEntry[] memory entries = new ExecutionEntry[](op.fromEthereum ? roots : 1);
+        StaticExecutionEntry[] memory statics = new StaticExecutionEntry[](op.fromEthereum ? calls.length : 0);
+        uint256 entryCount;
+        uint256 staticCount;
+        if (op.fromEthereum) {
+            uint256 staticEnd;
+            bytes32 staticRoot;
+            (bytes32[] memory before, bytes32[] memory after_) = rootTransitions(op, calls);
+            for (uint256 i; i < calls.length; ++i) {
+                TreeCall calldata c = calls[i];
+                if (c.parent == 0) {
+                    if (c.isStatic) {
+                        staticRoot = before[i];
+                        staticEnd = i + 1;
+                    } else {
+                        staticEnd = 0;
+                        ExecutionEntry memory entry = transition(before[i], after_[i]);
+                        entry.proxyEntryHash = identity(c);
+                        entry.success = c.success;
+                        entry.returnData = c.result;
+                        expandEntry(entry, calls, i + 1);
+                        bool reused;
+                        for (uint256 j; j < entryCount; ++j) {
+                            if (entries[j].proxyEntryHash == entry.proxyEntryHash &&
+                                entries[j].rollupUpdates[0].currentRoot == before[i]) {
+                                require(keccak256(abi.encode(entries[j])) == keccak256(abi.encode(entry)),
+                                    "ambiguous EEZ mutable retry");
+                                reused = true;
+                                break;
+                            }
+                        }
+                        if (!reused) entries[entryCount++] = entry;
+                    }
+                } else if (staticEnd != 0 && c.fromEthereum) {
+                    staticEnd = i + 1;
+                }
+                if (staticEnd == i + 1) {
+                    StaticExecutionEntry memory row;
+                    row.expectedRoots = new ExpectedRootPerRollup[](1);
+                    row.expectedRoots[0] = ExpectedRootPerRollup(rid, staticRoot);
+                    row.proxyEntryHash = identity(c);
+                    row.destinationRollupId = rid;
+                    row.success = c.success;
+                    row.returnData = c.result;
+                    (row.l2ToL1Calls, row.rollingHash) = staticChildren(calls, i + 1);
+                    statics[staticCount++] = row;
+                }
+            }
+        } else {
+            entries[0] = transition(op.previousEEZRoot, op.archive);
+            expandEntry(entries[0], calls, 0);
+            entryCount = 1;
+        }
+        assembly ("memory-safe") {
+            mstore(entries, entryCount)
+            mstore(statics, staticCount)
+        }
+        b = immediateSingleRollupBatch(verifier, rid, entries, statics);
+        b.immediateEntryCount = op.fromEthereum ? 0 : 1;
+        b.expectedRootPerRollup = new ExpectedRootPerRollup[](1);
+        b.expectedRootPerRollup[0] = ExpectedRootPerRollup(rid, op.previousEEZRoot);
+        b.bindMsgSenderInPublicInput = true;
+        b.callData = abi.encode(block.chainid, address(composer), op, outer, calls);
+    }
+
+    function identity(TreeCall calldata c) private view returns (bytes32) {
+        address alias_ = virtualAddress(c.noirApp);
+        return c.fromEthereum
+            ? crossChainCallHash(c.isStatic, c.evmApp, 0, alias_, rid, 0, c.data)
+            : crossChainCallHash(c.isStatic, alias_, rid, c.evmApp, 0, 0, c.data);
+    }
+
+    function asL1Call(TreeCall calldata c) private view returns (L2ToL1Call memory) {
+        return L2ToL1Call({gas: 0, revertNextNCalls: 0, isStatic: c.isStatic, sourceAddress: virtualAddress(c.noirApp),
+            sourceRollupId: rid, targetAddress: c.evmApp, value: 0, data: c.data});
+    }
+
+    function expandEntry(ExecutionEntry memory e, TreeCall[] calldata calls, uint256 parent) private view {
+        Fold memory f = Fold(RollingHashBuilder.entryBegin(e.rollupUpdates, e.proxyEntryHash), 0,
+            new ExpectedL1ToL2Call[](calls.length));
+        e.l2ToL1Calls = foldL1Children(f, calls, parent);
+        e.rollingHash = f.hash;
+        uint256 count = f.count;
+        ExpectedL1ToL2Call[] memory nested = f.nested;
+        assembly ("memory-safe") { mstore(nested, count) }
+        e.expectedL1ToL2Calls = nested;
+    }
+
+    function foldL1Children(Fold memory f, TreeCall[] calldata calls, uint256 parent)
+        private view returns (L2ToL1Call[] memory list)
+    {
+        list = new L2ToL1Call[](calls.length);
+        uint32[] memory masks = new uint32[](calls.length);
+        uint32 used;
+        uint256 n;
+        for (uint256 i = parent; i < calls.length; ++i) {
+            TreeCall calldata c = calls[i];
+            if (c.parent != parent) continue;
+            masks[n] = c.rollback;
+            used |= c.rollback;
+            list[n++] = asL1Call(c);
+            f.hash = RollingHashBuilder.appendCallBegin(f.hash, identity(c));
+            bytes32 before = f.hash;
+            appendAztecCallbacks(f, calls, i + 1);
+            // A natural EVM revert undoes callback hash writes just like
+            // storage writes, but the outer manager still hashes its outcome.
+            f.hash = RollingHashBuilder.appendCallEnd(c.success ? f.hash : before, c.success, c.result);
+        }
+        // The reference executes forced spans with a local revert and
+        // carries the actual call outcomes and cursor out of that revert.
+        // If an inner span shares its start, the outer suffix starts after it.
+        for (uint256 bitIndex = 31; used != 0 && bitIndex != 0;) {
+            uint32 bit = uint32(1 << --bitIndex);
+            if ((used & bit) == 0) continue;
+            used &= ~bit;
+            uint256 start;
+            while (start < n && (masks[start] & bit) == 0) ++start;
+            uint256 end = start;
+            while (end < n && (masks[end] & bit) != 0) ++end;
+            for (uint256 k = end; k < n; ++k) require((masks[k] & bit) == 0, "disjoint rollback span");
+            while (start < end && list[start].revertNextNCalls != 0) start += list[start].revertNextNCalls;
+            if (start < end) list[start].revertNextNCalls = uint16(end - start);
+        }
+        assembly ("memory-safe") { mstore(list, n) }
+    }
+
+    function staticChildren(TreeCall[] calldata calls, uint256 parent)
+        private view returns (L2ToL1Call[] memory list, bytes32 hash)
+    {
+        list = new L2ToL1Call[](calls.length);
+        uint256 n;
+        for (uint256 i = parent; i < calls.length; ++i) {
+            if (calls[i].parent != parent) continue;
+            list[n++] = asL1Call(calls[i]);
+            hash = keccak256(abi.encodePacked(hash, calls[i].success, calls[i].result));
+        }
+        assembly ("memory-safe") { mstore(list, n) }
+    }
+
+    function appendAztecCallbacks(Fold memory f, TreeCall[] calldata calls, uint256 parent) private view {
+        RollbackState memory state;
+        for (uint256 i = parent; i < calls.length; ++i) {
+            TreeCall calldata c = calls[i];
+            if (c.parent != parent) continue;
+            f.hash = atScope(state, c.rollback, f.hash);
+            bytes32 hash = identity(c);
+            uint256 slot = f.count++;
+            ExpectedL1ToL2Call memory row;
+            row.expectedL1toL2Hash = expectedL1toL2Hash(hash, f.hash);
+            row.success = c.success;
+            row.returnData = c.result;
+            if (c.isStatic) {
+                (row.l2ToL1Calls, row.revertedOrStaticRollingHash) = staticChildren(calls, i + 1);
+                // Static callback verification has its own accumulator.
+                // Further static reentries match the same live entry hash.
+                for (uint256 k = i + 1; k < calls.length; ++k) {
+                    if (calls[k].parent == i + 1) appendAztecCallbacks(f, calls, k + 1);
+                }
+            } else {
+                bytes32 before = f.hash;
+                f.hash = RollingHashBuilder.appendNestedBegin(f.hash, hash);
+                row.l2ToL1Calls = foldL1Children(f, calls, i + 1);
+                if (c.success) {
+                    f.hash = RollingHashBuilder.appendNestedEnd(f.hash);
+                } else {
+                    row.revertedOrStaticRollingHash = f.hash;
+                    f.hash = before;
+                }
+            }
+            f.nested[slot] = row;
+        }
+        f.hash = atScope(state, 0, f.hash);
     }
 
     function buildBatch(

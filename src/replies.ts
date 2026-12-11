@@ -1,0 +1,172 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Contract } from '@aztec-labs/aztec.js/contracts';
+import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
+import { poseidon2Hash } from '@aztec-labs/foundation/crypto/poseidon';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
+import { SimulationError } from '@aztec-labs/stdlib/errors';
+import { mergeExecutionPayloads, type ExecutionPayload } from '@aztec-labs/stdlib/tx';
+import { type Hex, concatHex, encodeErrorResult, getAddress, parseAbi, toHex } from 'viem';
+import { checkpointWait, type AztecSession } from './aztec.ts';
+import { children, discardsAztecLogs, MAX_CROSSINGS, rollbackMasks, staticReplyWindows, staticRoot, subtreeEnd, type Inspect, type TreeCall, type UnquotedCall } from './call-tree.ts';
+import { callFields, pack, unpack } from './custom-codec.ts';
+import { has, read, root, save } from './state.ts';
+import { avmFrames, avmScope, aztecStaticField, matchesAztecCall, verifyAztecTrace, type AvmFrame } from './avm-trace.ts';
+
+export function loadArtifact(path: string) {
+  return loadContractArtifact(JSON.parse(readFileSync(join(root, path), 'utf8')));
+}
+
+export async function sourceRouter(az: AztecSession, create = false) {
+  const artifact = loadArtifact('discovery-router/target/eez_discovery-SourceRouter.json');
+  const inbound = AztecAddress.fromStringUnsafe(read('deployment').inboundRouter);
+  const deploy = Contract.deploy(az.wallet, artifact, [az.operator, az.user, az.alternate, inbound], 'constructor', {
+    deployer: az.operator, salt: Fr.ZERO,
+  });
+  const known = has('source-router') ? read('source-router').router : undefined;
+  const address = known ? AztecAddress.fromStringUnsafe(known) : (await deploy.getInstance()).address;
+  if (!known && !await az.node.getContract(address)) {
+    if (!create) throw Error('Run make eez-up to deploy the Aztec EEZ router');
+    await deploy.send({ from: az.operator, wait: checkpointWait });
+  }
+  if (create && !known) {
+    const router = Contract.at(inbound, loadArtifact('custom-router/target/eez_router-EEZRouter.json'), az.wallet);
+    const { result: bound }: { result: AztecAddress } = await router.methods.tree_source().simulate({ from: az.operator });
+    if (BigInt(bound.toString()) === 0n) {
+      await router.methods.bind_tree_source(address).send({ from: az.operator, wait: checkpointWait });
+    } else if (!bound.equals(address)) {
+      throw Error('Inbound router is connected to a different EEZ source router');
+    }
+    save('source-router', { router: address.toString() });
+  }
+  return Contract.at(address, artifact, az.wallet);
+}
+
+async function rowHashes(call: UnquotedCall) {
+  const { selector, args } = callFields(call.data);
+  const result = pack(call.result ?? '0x');
+  const identity = await poseidon2Hash([call.isStatic ? 1n : 0n, BigInt(call.noirApp), BigInt(call.evmApp), selector, ...args]);
+  const raw = call.aztecRevert ? call.aztecRevert.map(value => BigInt(value)) : result;
+  const outcome = [call.success === false ? 0n : 1n, BigInt(raw.length), ...raw, ...Array<bigint>(18 - raw.length).fill(0n)];
+  return { identity, resultHash: await poseidon2Hash(outcome), selector, args, result };
+}
+
+async function program(calls: readonly UnquotedCall[], settle: boolean) {
+  if (calls.length > MAX_CROSSINGS) throw Error('EEZ tree exceeds the router row count');
+  const windows = staticReplyWindows(calls);
+  const search = (id: number) => settle && (windows.get(id)?.candidates.length ?? 0) > 1;
+  const rows = await Promise.all(calls.map(async (call, i) => {
+    const { identity, resultHash, selector, args, result } = await rowHashes(call);
+    const pinOutcome = call.result !== undefined && (call.success === false || discardsAztecLogs(calls, i) ||
+      (call.isStatic && search(staticRoot(calls, i + 1))));
+    const key = call.fromEthereum ? (pinOutcome ? resultHash : 0n) : identity;
+    const flags = BigInt(call.rollback) | (call.replayOf === undefined ? 0n : 1n << 31n) |
+      (BigInt(windows.get(i + 1)?.afterWrite ?? 0) << 32n) | (search(i + 1) ? 1n << 37n : 0n);
+    return [BigInt(call.parent), BigInt(subtreeEnd(calls, i + 1)), call.fromEthereum ? 1n : 0n,
+      call.isStatic ? 1n : 0n, call.result !== undefined ? 1n : 0n,
+      BigInt(call.noirApp), BigInt(call.evmApp), selector, key, call.success === false ? 0n : 1n,
+      ...(call.fromEthereum ? args : result), flags];
+  }));
+  return [...rows, ...Array(MAX_CROSSINGS - rows.length).fill(Array(28).fill(0n))];
+}
+
+export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, apps: ExecutionPayload[] = []) {
+  const router = await sourceRouter(az);
+  const finish = await router.methods.finish(BigInt(id)).request();
+  const origin = from ?? az.operator;
+  const incoming = from ? [] : [await router.methods.execute_inbound().request()];
+  const inbound = BigInt(read('deployment').inboundRouter);
+  const address = BigInt(router.address.toString());
+  const build = async (calls: readonly UnquotedCall[], focus = 0, settle = true) => {
+    const open = await router.methods.begin(BigInt(id), !from, focus, calls.length, await program(calls, settle)).request();
+    return mergeExecutionPayloads([open, ...incoming, ...apps, finish]);
+  };
+  const inspect: Inspect = async (calls, focus) => {
+    const matchesProbe = (fields: bigint[]) => fields[1] === BigInt(id) &&
+      ((fields[0] === 0x45455a06n && fields.length === 24) || (fields[0] === 0x45455a07n && fields.length === 23));
+    const probes: bigint[][] = [];
+    let trace: AvmFrame[] = [];
+    let failure: unknown;
+    try {
+      // Discover individual occurrences first. Candidate selection on a
+      // complete table must not hide a callback we have not quoted yet.
+      const tx = await build(calls, focus, false);
+      await az.withPublicSimulation(output => {
+        trace = avmFrames(output.debugLogs);
+        // The node's reported error is the deepest failed call, but the
+        // enclosing enqueued call's raw output can retain the probe.
+        const results = output.publicReturnValues.map(call => (call.values ?? []).slice(1).map(field => field.toBigInt()));
+        const logs = output.debugLogs.filter(log => log.contractAddress.equals(router.address) && log.message.endsWith('EEZ discovery {}'))
+          .map(log => log.fields.map(field => field.toBigInt()));
+        probes.push(...[...logs, ...results].filter(matchesProbe));
+        // Don't ask the SDK to ABI-decode an expected raw receiver revert
+        // as a Noir assertion after recording the authenticated probe.
+        if (output.revertReason && logs.some(fields => matchesProbe(fields) && fields[2] === BigInt(focus))) {
+          output.revertReason.revertData = [];
+        }
+      }, () => az.wallet.simulateTx(tx, { from: origin }));
+    } catch (error) {
+      failure = error;
+      if (process.env.EEZ_DEBUG_TREE && error instanceof SimulationError) {
+        console.error('Aztec discovery probe', focus, calls.length, error.message.split('\n')[0], error.revertData.length);
+      }
+    }
+    const recorded = probes.find(fields => fields[1] === BigInt(id) && fields[2] === BigInt(focus));
+    if (!recorded && failure && (!(failure instanceof SimulationError) ||
+        !failure.getCallStack().some(frame => frame.contractAddress.equals(router.address)))) throw failure;
+    const fields = recorded ?? (failure instanceof SimulationError ? failure.revertData.slice(1).map(f => f.toBigInt()) : []);
+    const seen = children(calls, focus);
+    const inspected = from || focus ? avmScope(trace, focus, address, inbound) : undefined;
+    if ((from || focus) && !inspected) throw failure ?? Error('Missing Aztec execution trace for the EEZ call');
+    let rollbacks: number[] | undefined;
+    if (inspected) {
+      if (seen.some(({ call }, i) => !matchesAztecCall(call, inspected[i]?.data))) {
+        if (process.env.EEZ_DEBUG_TREE) console.error('Aztec EEZ discovery scope changed', focus,
+          seen.map(({ id, call }) => [id, call.data.slice(0, 10), call.replayOf]),
+          inspected.map(hit => [hit.data[3]?.toString(16), hit.output?.[18]?.toString(), hit.reverted]));
+        throw Error('Aztec proxy call order changed during discovery', { cause: failure });
+      }
+      const prefix = inspected.slice(0, seen.length + 1);
+      rollbacks = rollbackMasks(prefix.map(hit => hit.path), prefix.map(hit => hit.data[aztecStaticField] === 0n));
+    }
+    const extra = inspected?.[seen.length];
+    const selected = Number(extra?.output?.[18] ?? 0n);
+    const quoted = calls[selected - 1];
+    const earlier = rollbacks?.[seen.findIndex(({ id }) => id === selected)] ?? 0;
+    const leftFrame = earlier & ~(rollbacks?.[seen.length] ?? 0);
+    if (selected && quoted?.parent === focus && !quoted.isStatic && leftFrame &&
+        quoted.result !== undefined && extra && matchesAztecCall(quoted, extra.data) &&
+        !extra.reverted) {
+      // The restored cursor reused a quoted subtree before reaching the
+      // next probe. Clone the logical occurrence, not a second VM result.
+      // Settlement independently checks both actual executions.
+      return { retry: selected, rollbacks };
+    }
+    if (fields.length) {
+      const [tag, operation, parent, isStatic, source, target, selector, ...args] = fields;
+      if (operation !== BigInt(id) || parent !== BigInt(focus)) throw failure ?? Error('Unmatched Aztec EEZ discovery probe');
+      const fromRouter = recorded || (failure instanceof SimulationError && failure.getCallStack().at(-1)?.contractAddress.equals(router.address));
+      if (tag === 0x45455a07n && fields.length === 23 && fromRouter) {
+        if (inspected?.length !== seen.length) throw Error('Aztec delivery returned before its quoted callbacks matched');
+        const length = Number(fields[4]);
+        if (length > 18) throw Error('Invalid Aztec EEZ outcome length');
+        const raw = fields.slice(5, 5 + length);
+        if (fields[3] === 1n) return { success: true, result: unpack(raw), rollbacks };
+        // An Aztec handler may supply exact ABI revert bytes. Otherwise keep
+        // the original AVM fields in a Solidity-decodable custom error.
+        const result = raw.length === 18 && raw[0] === 0x45455a08n ? unpack(raw.slice(1))
+          : encodeErrorResult({ abi: parseAbi(['error AztecRevert(uint256[] data)']), errorName: 'AztecRevert', args: [raw] });
+        return { success: false, result, aztecRevert: raw.map(value => toHex(value)), rollbacks };
+      }
+      if (tag !== 0x45455a06n || fields.length !== 24 || !fromRouter) throw failure ?? Error('Invalid Aztec EEZ discovery probe');
+      return { missing: { fromEthereum: false, isStatic: isStatic === 1n, noirApp: toHex(source, { size: 32 }),
+        evmApp: getAddress(toHex(target, { size: 20 })), data: concatHex([toHex(selector, { size: 4 }), unpack(args)]) }, rollbacks };
+    }
+    if (failure) throw failure;
+    if (inspected && inspected.length !== seen.length) throw Error('Unquoted Aztec proxy call in the composed transaction');
+    if (!from && focus === 0) verifyAztecTrace(calls as readonly TreeCall[], true, trace);
+    return { done: true, rollbacks };
+  };
+  return { build, inspect };
+}

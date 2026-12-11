@@ -12,7 +12,6 @@ pub contract TokenSwap {
 
     #[storage]
     struct Storage<Context> {
-        source_router: PublicImmutable<AztecAddress, Context>,
         vault_proxy: PublicImmutable<AztecAddress, Context>,
         alice: PublicImmutable<AztecAddress, Context>,
         token_a: PublicImmutable<AztecAddress, Context>,
@@ -22,8 +21,7 @@ pub contract TokenSwap {
 
     #[external("public")]
     #[initializer]
-    fn constructor(source_router: AztecAddress, vault_proxy: AztecAddress, alice: AztecAddress, token_a: AztecAddress, token_b: AztecAddress) {
-        self.storage.source_router.initialize(source_router);
+    fn constructor(vault_proxy: AztecAddress, alice: AztecAddress, token_a: AztecAddress, token_b: AztecAddress) {
         self.storage.vault_proxy.initialize(vault_proxy);
         self.storage.alice.initialize(alice);
         self.storage.token_a.initialize(token_a);
@@ -37,8 +35,8 @@ pub contract TokenSwap {
 
     #[external("public")]
     fn swap(amount_in: u128, minimum_out: u128) {
-        assert(self.msg_sender() == self.storage.source_router.read(), "composer only");
         let alice = self.storage.alice.read();
+        assert(self.msg_sender() == alice, "Alice only");
         // The one-use burn approval and nonce advance both roll back if the swap fails.
         let nonce = self.storage.burn_nonce.read();
         self.storage.burn_nonce.write(nonce + 1);

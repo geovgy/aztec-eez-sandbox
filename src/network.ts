@@ -9,7 +9,7 @@ import { save } from './state.ts';
 
 const accounts = await getInitialTestAccountsData();
 const net = await setupLocalNetwork({
-  fundedAddresses: accounts.slice(0, 2).map((a) => a.address),
+  fundedAddresses: accounts.map((a) => a.address),
   config: { realProofs: false, automineEnableProveEpoch: false, minTxsPerBlock: 1, maxTxsPerBlock: 1 },
 });
 const services = {};
@@ -19,7 +19,7 @@ const server = await startHttpRpcServer(
   { host: '127.0.0.1', port: 0 },
 );
 save('network', {
-  customProtocolVersion: 4,
+  customProtocolVersion: 14,
   sameBlockMockProof: true,
   l1: net.l1RpcUrl,
   l2: 'http://127.0.0.1:' + server.port,
