@@ -50,7 +50,7 @@ pub contract EEZRouter {
     // Preserve the receiver ABI and authenticated immediate caller for tree
     // deliveries. The AVM propagates the static flag down into the handler.
     #[external("public")]
-    fn deliver_tree(app: Field, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+    fn deliver_tree(_row: u32, app: Field, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         assert(self.msg_sender() == self.storage.source_router.read(), "tree source only");
         self.internal.invoke_receiver(AztecAddress::from_field(app), sender, selector, args)
     }

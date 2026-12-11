@@ -58,8 +58,13 @@ contract LocalBundlePoster {
         ProofSystemBatchPerVerificationEntries memory b = bundle(op, sender, target, outerData, calls);
         require(nativeRollup.getPendingCheckpointNumber() == op.checkpoint && nativeRollup.archiveAt(op.checkpoint) == op.archive,
             "checkpoint mismatch");
-        if (b.entries.length == 0) {
-            require(op.aztecTx == 0 && op.previousEEZRoot == op.archive, "stale read");
+        bool advances = !op.fromEthereum;
+        for (uint256 i; !advances && i < calls.length; ++i) {
+            LocalRoutes.TreeCall calldata c = calls[i];
+            advances = c.parent == 0 && !c.isStatic && c.success && c.rollback == 0;
+        }
+        if (!advances) {
+            require(op.aztecTx == 0 && op.previousEEZRoot == op.archive, "stale lookup");
         } else {
             require(op.checkpoint > 0 && nativeRollup.archiveAt(op.checkpoint - 1) == op.parentArchive
                 && op.parentArchive == op.previousEEZRoot && op.archive != op.previousEEZRoot && op.aztecTx != 0, "invalid batch checkpoint");
@@ -77,7 +82,7 @@ contract LocalBundlePoster {
         uint256 count;
         for (uint256 i; i < calls.length; ++i) if (calls[i].parent == 0) results[count++] = calls[i].result;
         assembly ("memory-safe") { mstore(results, count) }
-        if (b.entries.length == 0) emit StaticBatchSettled(op.id, op.checkpoint, op.archive, results);
+        if (!advances) emit StaticBatchSettled(op.id, op.checkpoint, op.archive, results);
         else emit BatchSettled(op.id, op.aztecTx, op.checkpoint, op.archive, results);
     }
 }

@@ -10,7 +10,7 @@ import {
 import { foundry } from 'viem/chains';
 import { deployer, ethereum, settlementABI } from './ethereum.ts';
 import { artifact, read, root } from './state.ts';
-import { children, type Inspect, type UnquotedCall } from './call-tree.ts';
+import { children, rollbackMasks, staticRoot, type Inspect, type UnquotedCall } from './call-tree.ts';
 import { virtualAddress } from './custom-codec.ts';
 
 export type OuterCall = { to: Address; data: Hex };
@@ -25,22 +25,28 @@ const replayABI = parseAbi([
   'function receiveCall(uint256 id) returns (bytes)',
   'function receiveStatic(uint256 id) view returns (bytes)',
 ]);
-const markers = new Set(replayABI.slice(1).map(fn => toFunctionSelector(fn)));
-const rowsABI = parseAbiParameters('(uint256 parent,uint256 scope,uint256 afterWrite,address proxy,address source,address target,bool fromEthereum,bool isStatic,bytes data,bytes result)[]');
+const staticReceiver = toFunctionSelector(replayABI[2]);
+const markers = new Set([toFunctionSelector(replayABI[1]), staticReceiver]);
+const rowsABI = parseAbiParameters('(uint256 parent,uint256 scope,uint256 afterWrite,address proxy,address source,address target,bool fromEthereum,bool isStatic,bool success,bool ready,uint32 rollback,bytes data,bytes result)[]');
 
-export function proxyCalls(frame: Frame, managers: Set<string>, parent?: Frame, reverted = false): {
-  proxy: Address; source: Address; data: Hex; isStatic: boolean; reverted: boolean; frame: Frame;
+export function proxyCalls(frame: Frame, managers: Set<string>, parent?: Frame, rollback: number[] = [],
+  nextFrame = { id: 0 }): {
+  proxy: Address; source: Address; data: Hex; isStatic: boolean; rollback: number[]; frame: Frame;
 }[] {
-  const failed = reverted || !!frame.error;
   if (frame.to && managers.has(frame.to.toLowerCase()) && selectors.some(s => frame.input.startsWith(s))) {
     const { functionName, args: [source, data] } = decodeFunctionData({ abi: functions, data: frame.input });
     if (!parent?.to || frame.from.toLowerCase() !== parent.to.toLowerCase() ||
         source.toLowerCase() !== parent.from.toLowerCase() || data !== parent.input ||
         !['CALL', 'STATICCALL'].includes(parent.type)) throw Error('Expected an ordinary call through an EEZ proxy');
     if (BigInt(parent.value ?? '0x0')) throw Error('EEZ calls to this Aztec network do not carry native ETH');
-    return [{ proxy: getAddress(frame.from), source: getAddress(source), data, isStatic: functionName === 'staticCrossChainCall', reverted: failed, frame }];
+    return [{ proxy: getAddress(frame.from), source: getAddress(source), data, isStatic: functionName === 'staticCrossChainCall', rollback, frame }];
   }
-  return (frame.calls ?? []).flatMap(child => proxyCalls(child, managers, frame, failed));
+  // The proxy and its manager are the same logical call. A revert there
+  // is its own outcome, not a rollback by an enclosing application frame.
+  const proxyFrame = frame.calls?.some(child => child.to && managers.has(child.to.toLowerCase()) &&
+    selectors.some(selector => child.input.startsWith(selector)));
+  const path = frame.error && !proxyFrame ? [...rollback, ++nextFrame.id] : rollback;
+  return (frame.calls ?? []).flatMap(child => proxyCalls(child, managers, frame, path, nextFrame));
 }
 
 function compiled(name: string) {
@@ -53,6 +59,14 @@ function compiled(name: string) {
 function replayPosition(plan: readonly UnquotedCall[], id: number) {
   let boundary = id;
   let scope = plan[id - 1].parent;
+  if (plan[id - 1].isStatic) {
+    // The EVM projection dispatches each incoming static tree separately.
+    // Its driver can set a replay scope before STATICCALL, while the
+    // actual static frames must not write any storage. In settlement the
+    // same deliveries instead have distinct EEZ rolling-hash positions.
+    const entry = staticRoot(plan, id);
+    if (!plan[entry - 1].fromEthereum) return { scope: BigInt(entry), afterWrite: 0n };
+  }
   while (scope && plan[scope - 1].isStatic) {
     boundary = plan[scope - 1].parent;
     if (!boundary) return { scope: 0n, afterWrite: 0n };
@@ -62,7 +76,8 @@ function replayPosition(plan: readonly UnquotedCall[], id: number) {
   if (!afterWrite) {
     for (const sibling of children(plan, scope)) {
       if (sibling.id >= boundary) break;
-      if (!sibling.call.isStatic) afterWrite = sibling.id;
+      if (!sibling.call.isStatic && sibling.call.success &&
+          (sibling.call.rollback & plan[boundary - 1].rollback) === sibling.call.rollback) afterWrite = sibling.id;
     }
   }
   return { scope: BigInt(scope), afterWrite: BigInt(afterWrite) };
@@ -113,6 +128,8 @@ export async function withEthereumReplay<T>(outer: OuterCall | undefined, sender
         ...(call.fromEthereum ? replayPosition(plan, i + 1) : { scope: 0n, afterWrite: 0n }),
         proxy: await proxyFor(call.noirApp), source: call.evmApp, target: call.evmApp,
         result: call.result ?? '0x',
+        success: call.success ?? true,
+        ready: call.result !== undefined,
       })));
       await fork.setCode({ address: table, bytecode: encodeAbiParameters(rowsABI, [rows]) });
       const trace: Frame = await fork.transport.request({ method: 'debug_traceCall', params: [
@@ -120,9 +137,36 @@ export async function withEthereumReplay<T>(outer: OuterCall | undefined, sender
           to: manager, data: encodeFunctionData({ abi: replayABI, functionName: 'replayAztecOrigin' }),
         }) }, 'latest', { tracer: 'callTracer' },
       ] });
-      const frame = focus ? findReceiver(trace, manager, focus) : trace;
+      const destinationOf = (frame: Frame, id: number) => frame.calls?.find(child =>
+        child.to?.toLowerCase() === rows[id - 1].proxy.toLowerCase())?.calls?.find(child =>
+        child.to?.toLowerCase() === rows[id - 1].target.toLowerCase());
+      function receiverFor(id: number): Frame | undefined {
+        const row = rows[id - 1];
+        const parent = Number(row.parent);
+        if (!row.isStatic || !parent || !rows[parent - 1].isStatic) return findReceiver(trace, manager, id);
+        const ancestor = Number(rows[parent - 1].parent);
+        const local = ancestor ? receiverFor(ancestor) : trace;
+        const app = local && (ancestor ? destinationOf(local, ancestor) : local);
+        if (!app) return;
+        const position = children(plan, ancestor).findIndex(item => item.id === parent);
+        const source = proxyCalls({ ...app, error: undefined }, managers)[position]?.frame;
+        // A read can select an earlier candidate again. Quote its actual
+        // callback at this occurrence, without bypassing live-state checks.
+        return source?.calls?.findLast(child => {
+          if (child.from.toLowerCase() !== manager.toLowerCase() || child.to?.toLowerCase() !== manager.toLowerCase() ||
+              child.input.slice(0, 10) !== staticReceiver) return false;
+          const candidate = rows[Number(decodeFunctionData({ abi: replayABI, data: child.input }).args![0]) - 1];
+          return candidate?.proxy === row.proxy && candidate.target === row.target && candidate.data === row.data;
+        });
+      }
+      const frame = focus ? receiverFor(focus) : trace;
       if (!frame) throw Error('Ethereum replay did not reach the selected EEZ frame');
-      const calls = proxyCalls(frame, managers);
+      // Start inside the destination, not the receiver/proxy wrappers that
+      // also revert when the destination does. Only a separate failed frame
+      // inside the destination counts as an enclosing rollback.
+      const destination = focus ? destinationOf(frame, focus) : frame;
+      if (!destination) throw Error('Ethereum replay did not reach the destination contract');
+      const calls = proxyCalls(focus ? { ...destination, error: undefined } : destination, managers);
       const seen = children(plan, focus);
       if (seen.some(({ id }, i) => {
         const hit = calls[i], row = rows[id - 1];
@@ -130,15 +174,25 @@ export async function withEthereumReplay<T>(outer: OuterCall | undefined, sender
           hit.source.toLowerCase() !== row.source.toLowerCase() || hit.data !== row.data || hit.isStatic !== row.isStatic;
       })) throw Error('Ethereum proxy call order changed during discovery');
       const next = calls[seen.length];
+      const prefix = calls.slice(0, seen.length + 1);
+      const rollbacks = rollbackMasks(prefix.map(hit => hit.rollback), prefix.map(hit => !hit.isStatic));
       if (next) {
         const noirApp = await fork.readContract({ address: d.settlement, abi: settlementABI(),
           functionName: 'noirForProxy', args: [next.proxy] });
         if (noirApp === zeroHash) throw Error('Unknown Aztec target for ' + next.proxy + '. Register its Noir address first');
-        return { missing: { fromEthereum: true, noirApp, evmApp: next.source, data: next.data, isStatic: next.isStatic } };
+        return { missing: { fromEthereum: true, noirApp, evmApp: next.source, data: next.data, isStatic: next.isStatic }, rollbacks };
       }
-      if (frame.error) throw Error((focus ? 'Ethereum destination' : 'Outer call') + ' reverted in discovery: ' + (frame.revertReason ?? frame.error));
-      if (calls.some(hit => hit.reverted)) throw Error('The sandbox cannot settle a proxy call inside a reverted frame');
-      return focus ? { result: decodeAbiParameters([{ type: 'bytes' }], frame.output ?? '0x')[0] } : { done: true };
+      if (!focus && frame.error) throw Error('Outer call reverted in discovery: ' + (frame.revertReason ?? frame.error));
+      for (const [i, { call }] of seen.entries()) {
+        if (call.success === undefined) continue;
+        const evmFrame = calls[i].frame;
+        const data = evmFrame.error ? evmFrame.output ?? '0x'
+          : decodeAbiParameters([{ type: 'bytes' }], evmFrame.output ?? '0x')[0];
+        if (!!evmFrame.error === call.success || data !== call.result) throw Error('EEZ proxy outcome changed during discovery');
+      }
+      if (!focus) return { done: true, rollbacks };
+      return frame.error ? { success: false, result: frame.output ?? '0x', rollbacks }
+        : { success: true, result: decodeAbiParameters([{ type: 'bytes' }], frame.output ?? '0x')[0], rollbacks };
     };
     return await use(inspect);
   } finally {

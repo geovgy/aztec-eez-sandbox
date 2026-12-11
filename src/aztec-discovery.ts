@@ -27,7 +27,7 @@ export async function registerEthereumProxy(az: AztecSession, address: string) {
   const target = BigInt(evmApp);
   const current = (await router.methods.proxy_for(target).simulate({ from: az.operator })).result;
   if (BigInt(current.toString())) return { evmApp, proxy: current.toString(), router: router.address.toString() };
-  const deploy = Contract.deploy(az.wallet, loadArtifact('ethereum-proxy/target/ethereum_proxy-EthereumProxy.json'), [router.address], 'constructor', {
+  const deploy = Contract.deploy(az.wallet, loadArtifact('ethereum-proxy/target/ethereum_proxy-EthereumProxy.json'), [router.address, target], 'constructor', {
     deployer: az.operator, salt: new Fr(target),
   });
   const instance = await deploy.getInstance();
@@ -59,8 +59,8 @@ function noirFields(data: Hex) {
 type AztecCall = { to: Hex; data: Hex };
 
 function requireDirectAztec() {
-  if (!(read('network').customProtocolVersion >= 10)) {
-    throw Error('Composition requires a version 10 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
+  if (!(read('network').customProtocolVersion >= 14)) {
+    throw Error('Composition requires a version 14 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
   }
 }
 

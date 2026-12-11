@@ -4,12 +4,17 @@ pragma solidity 0.8.34;
 interface ITreeCounter {
     function step(uint32 hops, uint256 deadline) external returns (uint256);
     function peek(uint32 hops) external view returns (uint256);
+    function failAfterCallback(uint32 hops) external;
+    function readFailure() external view;
+    function quote() external view returns (uint256);
 }
 
 contract TreeCounter is ITreeCounter {
+    error Rejected(uint256 code);
     address private immutable owner;
     address public peer;
     uint256 public ticks;
+    uint256 public rateValue;
 
     constructor(address caller) { owner = caller; }
 
@@ -29,4 +34,82 @@ contract TreeCounter is ITreeCounter {
     function peek(uint32 hops) external view returns (uint256) {
         return ticks + (hops == 0 ? 0 : ITreeCounter(peer).peek(hops - 1));
     }
+
+    function failAfterCallback(uint32 hops) external {
+        require(msg.sender == peer, "unexpected Ethereum caller");
+        ++ticks;
+        if (hops > 0) ITreeCounter(peer).step(hops - 1, type(uint64).max);
+        revert Rejected(123);
+    }
+
+    function catchFailure(uint32 hops, bool keepGoing) external {
+        require(msg.sender == owner || msg.sender == peer, "unexpected Ethereum caller");
+        try ITreeCounter(peer).failAfterCallback(hops) { revert("expected failure"); }
+        catch (bytes memory data) {
+            require(keccak256(data) == keccak256(abi.encodeWithSelector(Rejected.selector, 123)), "wrong revert data");
+        }
+        if (keepGoing) ITreeCounter(peer).step(1, type(uint64).max);
+    }
+
+    function readFailure() external pure {
+        revert Rejected(123);
+    }
+
+    function quote() external view returns (uint256) { return rateValue; }
+
+    function quoteAztecRate() external view returns (uint256) { return ITreeCounter(peer).peek(0); }
+
+    function staticRateChanges() external {
+        require(msg.sender == owner, "unexpected Ethereum caller");
+        rateValue = 1;
+        require(ITreeCounter(peer).quote() == 1, "wrong first quote");
+        rateValue = 2;
+        require(ITreeCounter(peer).quote() == 2, "wrong second quote");
+        rateValue = 1;
+        require(ITreeCounter(peer).quote() == 1, "wrong reset quote");
+    }
+
+    function catchReadFailure() external view {
+        (bool ok, bytes memory data) = peer.staticcall(abi.encodeCall(ITreeCounter.readFailure, ()));
+        uint256[] memory expected = new uint256[](2);
+        expected[0] = 111;
+        expected[1] = 222;
+        require(!ok && keccak256(data) == keccak256(abi.encodeWithSignature("AztecRevert(uint256[])", expected)),
+            "wrong native Aztec revert data");
+    }
+
+    function forceRollback(bool keepGoing) external {
+        require(msg.sender == owner, "unexpected Ethereum caller");
+        try this.rollbackWork() { revert("expected enclosing revert"); }
+        catch (bytes memory data) {
+            require(keccak256(data) == keccak256(abi.encodeWithSelector(Rejected.selector, 456)), "wrong enclosing error");
+        }
+        if (keepGoing) {
+            ITreeCounter(peer).step(0, type(uint64).max - 2);
+            ++ticks;
+        }
+    }
+
+    function rollbackWork() external {
+        require(msg.sender == address(this), "only fixture");
+        ++ticks;
+        ITreeCounter(peer).step(1, type(uint64).max);
+        ITreeCounter(peer).step(0, type(uint64).max - 1);
+        revert Rejected(456);
+    }
+
+    function forceIdenticalRetry() external {
+        require(msg.sender == owner, "unexpected Ethereum caller");
+        try this.rollbackIdenticalWork() { revert("expected enclosing revert"); }
+        catch (bytes memory data) {
+            uint256 retry = ITreeCounter(peer).step(0, type(uint64).max);
+            require(keccak256(data) == keccak256(abi.encodeWithSelector(Rejected.selector, retry)), "retry changed result");
+        }
+    }
+
+    function rollbackIdenticalWork() external {
+        require(msg.sender == address(this), "only fixture");
+        revert Rejected(ITreeCounter(peer).step(0, type(uint64).max));
+    }
+
 }

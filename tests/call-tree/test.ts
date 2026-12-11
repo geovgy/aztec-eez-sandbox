@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { encodeFunctionData } from 'viem';
+import { encodeErrorResult, encodeFunctionData, parseAbi, parseEventLogs } from 'viem';
 import { aztec, checkpointWait } from '../../src/aztec.ts';
 import { composeAztec, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
@@ -68,6 +68,14 @@ try {
   assert.deepEqual(await values(), [6n, 6n]);
   console.log('PASS nested static calls in both directions');
 
+  const aztecStaticRates = await l2Call('static_rate_changes()', []);
+  assert.equal(aztecStaticRates.status, 'settled');
+  assert.ok(aztecStaticRates.aztecTx);
+  assert.deepEqual(aztecStaticRates.results.map((result: string) => BigInt(result)), [1n, 2n, 1n]);
+  assert.equal(read('intent-' + aztecStaticRates.id).tree.length, 6);
+  assert.deepEqual(await values(), [6n, 6n]);
+  console.log('PASS identical Aztec static reads select the EEZ candidate with the live callback value');
+
   const checkpoint = await az.node.getCheckpointNumber();
   const block = await rpc.getBlockNumber({ cacheTime: 0 });
   const failed = await compose(az, step(block), undefined, sender.address);
@@ -95,6 +103,103 @@ try {
   assert.equal(await az.node.getCheckpointNumber(), checkpoint);
   assert.deepEqual(await values(), [7n, 6n]);
   console.log('PASS stale data in an Aztec-origin call tree reverts both chains and retains the independent write');
+
+  const rejection = encodeErrorResult({ abi, errorName: 'Rejected', args: [123n] });
+  const catchAztec = (keepGoing: boolean) => compose(az, {
+    to: eth.address, data: encodeFunctionData({ abi, functionName: 'catchFailure', args: [2, keepGoing] }),
+  }, undefined, sender.address);
+  const lookup = await catchAztec(false);
+  assert.equal(lookup.status, 'settled');
+  assert.equal(lookup.results[0], rejection);
+  assert.equal(lookup.aztecTx, undefined);
+  assert.equal(await az.node.getCheckpointNumber(), checkpoint);
+  assert.deepEqual(await values(), [7n, 6n]);
+  const ethCaught = await catchAztec(true);
+  assert.equal(ethCaught.status, 'settled');
+  assert.equal(ethCaught.results[0], rejection);
+  assert.deepEqual(await values(), [8n, 7n]);
+  console.log('PASS Ethereum receives Aztec revert bytes, rolls back failed callbacks and can commit a later crossing');
+
+  const azCaught = await l2Call('start_catch(u32)', ['2']);
+  assert.equal(azCaught.status, 'settled');
+  assert.equal(azCaught.results[0], rejection);
+  assert.deepEqual(await values(), [9n, 9n]);
+  console.log('PASS Aztec receives Ethereum revert bytes, rolls back failed callbacks and can commit a later crossing');
+
+  const nested = await l2Call('start_nested_catch(u32)', ['2']);
+  assert.equal(nested.status, 'settled');
+  assert.deepEqual(await values(), [10n, 10n]);
+  const staticEth = await compose(az, {
+    to: eth.address, data: encodeFunctionData({ abi, functionName: 'catchReadFailure' }),
+  }, undefined, sender.address);
+  assert.equal(staticEth.status, 'settled');
+  assert.equal(staticEth.aztecTx, undefined);
+  const staticAztec = await l2Call('start_catch_static()', []);
+  assert.equal(staticAztec.status, 'settled');
+  assert.equal(staticAztec.results[0], rejection);
+  assert.deepEqual(await values(), [10n, 10n]);
+  console.log('PASS nested caught reverts and failed static reads, including native AVM revert fields');
+
+  const forceEthereum = (keepGoing: boolean) => compose(az, {
+    to: eth.address, data: encodeFunctionData({ abi, functionName: 'forceRollback', args: [keepGoing] }),
+  }, undefined, sender.address);
+  const forcedOnly = await forceEthereum(false);
+  assert.equal(forcedOnly.status, 'settled');
+  assert.equal(forcedOnly.aztecTx, undefined);
+  assert.deepEqual(await values(), [10n, 10n]);
+  const forcedEth = await forceEthereum(true);
+  assert.equal(forcedEth.status, 'settled');
+  assert.deepEqual(forcedEth.results.map((result: string) => BigInt(result)), [23n, 12n, 11n]);
+  assert.deepEqual(await values(), [11n, 11n]);
+  console.log('PASS an Ethereum catch rolls back successful remote sibling calls, but retains the follow-up');
+
+  const forcedAztec = await l2Call('start_force_rollback(bool)', ['1']);
+  assert.equal(forcedAztec.status, 'settled');
+  assert.deepEqual(forcedAztec.results.map((result: string) => BigInt(result)), [25n, 13n, 12n]);
+  assert.deepEqual(await values(), [12n, 12n]);
+  const forcedReceipt = await rpc.getTransactionReceipt({ hash: forcedAztec.ethereumTx });
+  const spans = parseEventLogs({
+    abi: parseAbi(['event CallsReverted(uint256 indexed entryIndex,uint256 first,uint256 count)']),
+    logs: forcedReceipt.logs.filter(log => log.address.toLowerCase() === read('deployment').registry.toLowerCase()),
+  });
+  assert.deepEqual(spans.map(log => [log.args.first, log.args.count]), [[0n, 2n]]);
+  console.log('PASS an Aztec catch forces Ethereum span rollback, but retains the follow-up');
+
+  const identical = await compose(az, {
+    to: eth.address, data: encodeFunctionData({ abi, functionName: 'forceIdenticalRetry' }),
+  }, undefined, sender.address);
+  assert.equal(identical.status, 'settled');
+  assert.deepEqual(identical.results.map((result: string) => BigInt(result)), [13n, 13n]);
+  assert.deepEqual(await values(), [12n, 13n]);
+  console.log('PASS Ethereum retries the identical remote write with only one durable Aztec effect');
+
+  const rethrown = await l2Call('start_catch_rethrow()', []);
+  assert.equal(rethrown.status, 'settled');
+  assert.equal(rethrown.results[0], rejection);
+  assert.deepEqual(await values(), [13n, 13n]);
+  console.log('PASS Aztec can catch an ordinary proxy rethrow and commit a later crossing');
+
+  const staticFrame = await l2Call('start_catch_static_frame()', []);
+  assert.equal(staticFrame.status, 'settled');
+  assert.deepEqual(staticFrame.results.map((result: string) => BigInt(result)), [13n, 14n]);
+  assert.deepEqual(await values(), [14n, 13n]);
+  console.log('PASS a caught Aztec frame containing only a remote static read does not strand the cursor');
+
+  const aztecRetry = await l2Call('start_identical_retry()', []);
+  assert.equal(aztecRetry.status, 'settled');
+  assert.deepEqual(aztecRetry.results.map((result: string) => BigInt(result)), [29n, 29n, 16n]);
+  assert.deepEqual(await values(), [16n, 14n]);
+  console.log('PASS Aztec retries the identical remote write and callback, then commits a distinct write');
+
+  const staticRates = await compose(az, {
+    to: eth.address, data: encodeFunctionData({ abi, functionName: 'staticRateChanges' }),
+  }, undefined, sender.address);
+  assert.equal(staticRates.status, 'settled');
+  assert.deepEqual(staticRates.results.map((result: string) => BigInt(result)), [1n, 2n, 1n]);
+  assert.equal(staticRates.aztecTx, undefined);
+  assert.deepEqual(await values(), [16n, 14n]);
+  console.log('PASS identical Ethereum static reads select the EEZ candidate with the live callback value');
+
 } finally {
   await az.wallet.stop();
 }

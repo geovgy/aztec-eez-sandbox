@@ -9,7 +9,7 @@ import { AccountFeePaymentMethodOptions } from '@aztec-labs/entrypoints/account'
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
 import { createAztecNodeClient } from '@aztec-labs/aztec.js/node';
-import type { ExecutionPayload, Tx } from '@aztec-labs/stdlib/tx';
+import type { ExecutionPayload, PublicSimulationOutput, Tx } from '@aztec-labs/stdlib/tx';
 import { TxStatus } from '@aztec-labs/stdlib/tx';
 import { state, root, read, save, has } from './state.ts';
 
@@ -21,8 +21,16 @@ export const checkpointWait = {
 export async function aztec() {
   const node = createAztecNodeClient(read('network').l2);
   const signing = new AsyncLocalStorage<{ id: string; feePayer?: AztecAddress }>();
+  const simulations = new Set<(output: PublicSimulationOutput) => void>();
   const walletNode = new Proxy(node, {
     get(target, key, receiver) {
+      if (key === 'simulatePublicCalls') {
+        return async (...args: Parameters<typeof node.simulatePublicCalls>) => {
+          const output = await target.simulatePublicCalls(...args);
+          for (const observe of simulations) observe(output);
+          return output;
+        };
+      }
       if (key !== 'sendTx') return Reflect.get(target, key, receiver);
       return async (tx: Tx) => {
         const submission = signing.getStore();
@@ -89,6 +97,14 @@ export async function aztec() {
     },
     signAndSubmit<T>(id: string, submit: () => Promise<T>, feePayer?: AztecAddress) {
       return signing.run({ id, feePayer }, submit);
+    },
+    async withPublicSimulation<T>(observe: (output: PublicSimulationOutput) => void, run: () => Promise<T>) {
+      simulations.add(observe);
+      try {
+        return await run();
+      } finally {
+        simulations.delete(observe);
+      }
     },
     contract(address: string) {
       return Contract.at(

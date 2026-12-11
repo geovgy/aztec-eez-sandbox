@@ -3,18 +3,19 @@ use aztec::macros::aztec;
 #[aztec]
 pub contract SourceRouter {
     use aztec::{
-        context::gas::GasOpts,
         macros::{functions::{external, initializer, internal, view}, storage::storage},
         oracle::avm,
+        oracle::logging::debug_log_format,
         protocol::{abis::function_selector::FunctionSelector, address::AztecAddress, hash::poseidon2_hash, traits::ToField},
         state_vars::{Map, PublicMutable},
     };
 
     global MAX_ROWS: u32 = 16;
-    global WIDTH: u32 = 19;
+    global WIDTH: u32 = 20;
+    global MAX_GAS: u32 = 4294967295;
 
     // Row layout: parent, inclusive subtree end, direction, static, ready,
-    // Noir address, EVM address, selector, call key, result hash, packed bytes.
+    // Noir address, EVM address, selector, key or outcome hash, success, bytes.
     // Packed bytes contain args for deliveries and result data for replies.
     #[storage]
     struct Storage<Context> {
@@ -59,7 +60,7 @@ pub contract SourceRouter {
     fn proxy_for(target: Field) -> AztecAddress { self.storage.proxies.at(target).read() }
 
     #[external("public")]
-    fn begin(id: Field, from_ethereum: bool, probe: u32, count: u32, rows: [[Field; 27]; 16]) {
+    fn begin(id: Field, from_ethereum: bool, probe: u32, count: u32, rows: [[Field; 28]; 16]) {
         let sender = self.msg_sender();
         let operator = sender == self.storage.operator.read();
         assert(operator | ((!from_ethereum) & ((sender == self.storage.user.read()) |
@@ -101,11 +102,14 @@ pub contract SourceRouter {
                 // the same AVM transaction. The mask excludes stale slots.
                 let meta = (parent as u128) | ((end as u128) << 5) | ((row[2] as u128) << 10) |
                     ((row[3] as u128) << 11) | ((row[4] as u128) << 12) |
-                    ((row[7] as u128) << 13) | ((length as u128) << 45) | (present << 54);
+                    ((row[7] as u128) << 13) | ((length as u128) << 45) | (present << 54) |
+                    ((row[9] as u128) << 70) | ((((row[2] == 1) & (row[8] != 0)) as u128) << 71) |
+                    ((row[27] as u128) << 72);
                 self.storage.rows.at(base).write(meta as Field);
                 if row[2] == 1 {
                     self.storage.rows.at(base + 1).write(row[5]);
                     self.storage.rows.at(base + 2).write(row[6]);
+                    if row[8] != 0 { self.storage.rows.at(base + 19).write(row[8]); }
                 } else {
                     self.storage.rows.at(base + 1).write(row[8]);
                 }
@@ -119,6 +123,7 @@ pub contract SourceRouter {
         assert((id != 0) & (id == self.storage.operation.read())
             & (self.msg_sender() == self.storage.initiator.read()), "unexpected composition end");
         assert(self.storage.probe.read() == 0, "probe did not reach its result");
+        self.internal.finish_outgoing(0);
         assert(self.storage.cursor.read() == self.storage.count.read() + 1, "unused EEZ entries");
         self.storage.operation.write(0);
         self.context.emit_public_log_unsafe(0x45455a11, [id, self.msg_sender().to_field()]);
@@ -142,7 +147,13 @@ pub contract SourceRouter {
         else if offset == 4 { ((meta >> 12) & 1) as Field }
         else if offset == 5 { self.storage.rows.at(base + 1).read() }
         else if offset == 6 { self.storage.rows.at(base + 2).read() }
-        else { ((meta >> 13) & 0xffffffff) as Field }
+        else if offset == 7 { ((meta >> 13) & 0xffffffff) as Field }
+        else if offset == 8 { ((meta >> 70) & 1) as Field }
+        else if offset == 9 { ((meta >> 71) & 1) as Field }
+        else if offset == 10 { ((meta >> 72) & 0x7fffffff) as Field }
+        else if offset == 11 { ((meta >> 103) & 1) as Field }
+        else if offset == 12 { ((meta >> 104) & 31) as Field }
+        else { ((meta >> 109) & 1) as Field }
     }
 
     #[internal("public")]
@@ -170,12 +181,31 @@ pub contract SourceRouter {
 
     #[internal("public")]
     fn deliver_children(parent: u32) {
+        self.internal.walk_children(parent, self.storage.count.read() + 1, 0);
+    }
+
+    #[internal("public")]
+    fn walk_children(parent: u32, end: u32, active: u32) {
         for _ in 0..MAX_ROWS {
             let index = self.storage.cursor.read();
-            if index > self.storage.count.read() { break; }
+            if index >= end { break; }
             if self.internal.field_at(index, 0) != parent as Field { break; }
             assert(self.internal.field_at(index, 2) == 1, "expected inbound EEZ call");
-            if self.internal.field_at(index, 3) == 1 {
+            let pending = (self.internal.field_at(index, 10) as u32) & !active;
+            if pending != 0 {
+                let bit = pending & (!pending + 1);
+                let mut next = index;
+                for _ in 0..MAX_ROWS {
+                    next = (self.internal.field_at(next, 1) as u32) + 1;
+                    if next >= end { break; }
+                    if (self.internal.field_at(next, 0) != parent as Field) |
+                        (((self.internal.field_at(next, 10) as u32) & bit) == 0) { break; }
+                }
+                let method = comptime { FunctionSelector::from_signature("revert_span(u32,u32,u32)") };
+                avm::call(MAX_GAS, MAX_GAS, self.address, [method.to_field(), parent as Field, next as Field, (active | bit) as Field]);
+                self.internal.check_rollback();
+                self.storage.cursor.write(next);
+            } else if self.internal.field_at(index, 3) == 1 {
                 self.internal.read_tree(index);
             } else {
                 self.storage.cursor.write(index + 1);
@@ -183,41 +213,109 @@ pub contract SourceRouter {
                 self.storage.scope.write(index);
                 let result = self.internal.deliver(index, false);
                 self.internal.verify_result(index, result);
+                if result[0] == 0 {
+                    self.storage.cursor.write((self.internal.field_at(index, 1) as u32) + 1);
+                } else {
+                    self.internal.finish_outgoing(index);
+                    assert(self.storage.cursor.read() == (self.internal.field_at(index, 1) as u32) + 1, "unused Aztec EEZ callbacks");
+                }
                 self.storage.scope.write(old);
             }
         }
     }
 
     #[internal("public")]
-    fn deliver(index: u32, is_static: bool) -> [Field; 17] {
+    fn deliver(index: u32, is_static: bool) -> [Field; 20] {
         let app = self.internal.field_at(index, 5);
         let sender = self.internal.field_at(index, 6);
         let selector = self.internal.field_at(index, 7);
-        let args = [app, sender, selector].concat(self.internal.bytes_at(index));
         let router = self.storage.inbound_router.read();
-        let method = comptime { FunctionSelector::from_signature("deliver_tree(Field,Field,u32,[Field;17])") };
-        let raw = if is_static {
-            self.context.static_call_public_function(router, method, args, GasOpts::default())
+        let method = comptime { FunctionSelector::from_signature("deliver_tree(u32,Field,Field,u32,[Field;17])") };
+        let calldata = [method.to_field(), index as Field, app, sender, selector].concat(self.internal.bytes_at(index));
+        if is_static {
+            avm::call_static(MAX_GAS, MAX_GAS, router, calldata);
         } else {
-            self.context.call_public_function(router, method, args, GasOpts::default())
-        };
-        assert(raw.len() == 17, "expected EEZ response buffer");
-        let mut result = [0; 17];
-        for i in 0..17 { result[i] = raw[i]; }
-        result
+            avm::call(MAX_GAS, MAX_GAS, router, calldata);
+        }
+        let success = avm::success_copy();
+        let raw = avm::returndata_copy(0, avm::returndata_size());
+        if success {
+            assert(raw.len() == 17, "expected EEZ response buffer");
+        } else if raw.len() >= 4 {
+            // Discovery markers are control flow, never application failures.
+            let tag = raw[1];
+            if ((tag == 0x45455a06) | (tag == 0x45455a07)) & (raw[2] == self.storage.operation.read()) {
+                avm::revert(raw);
+            }
+        }
+        assert(raw.len() <= 18, "EEZ revert exceeds buffer");
+        let mut outcome = [0; 20];
+        outcome[0] = success as Field;
+        outcome[1] = raw.len() as Field;
+        for i in 0..18 {
+            if i < raw.len() { outcome[i + 2] = raw[i]; }
+        }
+        outcome
     }
 
     #[internal("public")]
-    fn emit_row(index: u32, result: Field) {
-        self.context.emit_public_log_unsafe(0x45455a12, [self.storage.operation.read(), index as Field,
-            self.internal.key_at(index), result]);
-    }
-
-    #[internal("public")]
-    fn verify_result(index: u32, result: [Field; 17]) {
+    fn verify_result(index: u32, outcome: [Field; 20]) {
         let id = self.storage.operation.read();
-        assert(self.storage.probe.read() != index, [0x45455a07, id, index as Field].concat(result));
-        self.internal.emit_row(index, poseidon2_hash(result));
+        if self.storage.probe.read() == index {
+            let probe = [0x45455a07, id, index as Field].concat(outcome);
+            // AVM can report the original child revert instead of this
+            // synthetic assertion. Simulation debug logs retain the probe.
+            debug_log_format("EEZ discovery {}", probe);
+            assert(false, probe);
+        }
+        assert(self.internal.field_at(index, 8) == outcome[0], "Aztec EEZ call outcome changed");
+        let digest = poseidon2_hash(outcome);
+        if self.internal.field_at(index, 9) == 1 {
+            assert(self.storage.rows.at(index * WIDTH + 19).read() == digest, "Aztec EEZ response changed");
+        }
+    }
+
+    // Discard the Aztec writes of callbacks made by an Ethereum frame
+    // that ultimately reverts, while still checking all callback outcomes.
+    #[external("public")]
+    fn reverting_callbacks(parent: u32) {
+        assert(self.msg_sender() == self.address, "only EEZ router");
+        self.internal.deliver_children(parent);
+        assert(self.storage.cursor.read() == (self.internal.field_at(parent, 1) as u32) + 1, "unused EEZ callbacks");
+        avm::revert([0x45455a09]);
+    }
+
+    #[external("public")]
+    fn revert_span(parent: u32, end: u32, active: u32) {
+        assert(self.msg_sender() == self.address, "only EEZ router");
+        self.internal.walk_children(parent, end, active);
+        assert(self.storage.cursor.read() == end, "unused rollback span");
+        avm::revert([0x45455a09]);
+    }
+
+    #[internal("public")]
+    fn check_rollback() {
+        let ok = avm::success_copy();
+        let raw = avm::returndata_copy(0, avm::returndata_size());
+        if ok | (raw.len() != 1) { avm::revert(raw); }
+        assert(raw[0] == 0x45455a09, "EEZ callback rollback failed");
+    }
+
+    // A caught AVM revert restores the router cursor. As in EEZ, static
+    // and reverting candidates need not be consumed by a successful exit.
+    #[internal("public")]
+    fn finish_outgoing(parent: u32) {
+        let mut index = self.storage.cursor.read();
+        let count = self.storage.count.read();
+        let previous = index;
+        for _ in 0..MAX_ROWS {
+            if index > count { break; }
+            if (self.internal.field_at(index, 0) != parent as Field) |
+                (self.internal.field_at(index, 2) != 0) |
+                !self.internal.optional_reply(index) { break; }
+            index = (self.internal.field_at(index, 1) as u32) + 1;
+        }
+        if index != previous { self.storage.cursor.write(index); }
     }
 
     // A read-only subtree cannot move an AVM storage cursor. Check its local
@@ -240,9 +338,6 @@ pub contract SourceRouter {
                     self.storage.static_scope.write(index);
                     let result = self.internal.deliver(index, true);
                     self.internal.verify_result(index, result);
-                } else {
-                    assert(self.internal.field_at(index, 4) == 1, "unquoted static reply");
-                    self.internal.emit_row(index, poseidon2_hash(self.internal.bytes_at(index)));
                 }
             }
         }
@@ -250,11 +345,64 @@ pub contract SourceRouter {
         self.storage.cursor.write(end + 1);
     }
 
+    // Like the reference's static result accumulator, every callback in a
+    // candidate must match its quoted success flag and raw return/revert
+    // data. A mismatch selects no result but is not an application revert.
+    // The self-call makes each speculative attempt explicit in the trace.
     #[external("public")]
-    fn resolve(source: AztecAddress, selector: u32, args: [Field; 17], is_static: bool) -> [Field; 17] {
-        let target = self.storage.destinations.at(self.msg_sender()).read();
+    fn check_static_candidate(first: u32) -> bool {
+        assert(self.msg_sender() == self.address, "only EEZ router");
+        let end = self.internal.field_at(first, 1) as u32;
+        let saved = self.storage.static_scope.read();
+        let mut matches = true;
+        for i in 0..MAX_ROWS {
+            let index = first + i;
+            if index > end { break; }
+            if self.internal.field_at(index, 2) == 1 {
+                assert((self.internal.field_at(index, 3) == 1) & (self.internal.field_at(index, 9) == 1),
+                    "missing static callback commitment");
+                self.storage.static_scope.write(index);
+                let observed = self.internal.deliver(index, true);
+                matches = matches & (self.storage.rows.at(index * WIDTH + 19).read() == poseidon2_hash(observed));
+            }
+        }
+        self.storage.static_scope.write(saved);
+        matches
+    }
+
+    #[internal("public")]
+    fn select_static_candidate(index: u32, parent: u32, key: Field) -> u32 {
+        let after_write = self.internal.field_at(index, 12);
+        let count = self.storage.count.read();
+        let method = comptime { FunctionSelector::from_signature("check_static_candidate(u32)") };
+        let mut selected = 0;
+        for i in 0..MAX_ROWS {
+            let candidate = i + 1;
+            if candidate > count { break; }
+            if (self.internal.field_at(candidate, 0) == parent as Field) &
+                (self.internal.field_at(candidate, 2) == 0) & (self.internal.field_at(candidate, 3) == 1) &
+                (self.internal.field_at(candidate, 11) == 0) & (self.internal.field_at(candidate, 12) == after_write) &
+                (self.internal.key_at(candidate) == key) {
+                avm::call(MAX_GAS, MAX_GAS, self.address, [method.to_field(), candidate as Field]);
+                let ok = avm::success_copy();
+                let raw = avm::returndata_copy(0, avm::returndata_size());
+                if !ok { avm::revert(raw); }
+                assert(raw.len() == 1, "invalid static candidate check");
+                if raw[0] == 1 { selected = candidate; break; }
+            }
+        }
+        assert(selected != 0, "no matching static EEZ candidate");
+        // Move the local delivery-plan position, not the mutable lookup
+        // window. The next read can select an earlier candidate again.
+        self.storage.cursor.write((self.internal.field_at(index, 1) as u32) + 1);
+        selected
+    }
+
+    #[external("public")]
+    fn resolve(source: AztecAddress, target: Field, selector: u32, args: [Field; 17], is_static: bool) -> (bool, [Field; 17], u32) {
         let id = self.storage.operation.read();
-        assert((target != 0) & (id != 0), "unexpected proxy or operation");
+        assert((target != 0) & (id != 0) & (target == self.storage.destinations.at(self.msg_sender()).read()),
+            "unexpected proxy or operation");
         let call = [source.to_field(), target, selector as Field].concat(args);
         let key = poseidon2_hash([is_static as Field].concat(call));
         if avm::is_static_call() {
@@ -269,24 +417,58 @@ pub contract SourceRouter {
                 if (match_index == 0) & (self.internal.field_at(index, 0) == parent as Field) &
                     (self.internal.key_at(index) == key) { match_index = index; }
             }
-            assert(match_index != 0, [0x45455a06, id, parent as Field, 1].concat(call));
+            if match_index == 0 {
+                let probe = [0x45455a06, id, parent as Field, 1].concat(call);
+                debug_log_format("EEZ discovery {}", probe);
+                assert(false, probe);
+            }
             assert(self.internal.field_at(match_index, 4) == 1, "unquoted static reply");
-            self.internal.bytes_at(match_index)
+            (self.internal.field_at(match_index, 8) == 1, self.internal.bytes_at(match_index), match_index)
         } else {
             let parent = self.storage.scope.read();
-            let index = self.storage.cursor.read();
-            let known = (index <= self.storage.count.read()) & (self.internal.field_at(index, 0) == parent as Field);
-            assert(known, [0x45455a06, id, parent as Field, is_static as Field].concat(call));
-            assert((self.internal.field_at(index, 2) == 0) & (self.internal.key_at(index) == key), "EEZ call mismatch");
+            let mut index = self.storage.cursor.read();
+            let mut known = false;
+            for _ in 0..MAX_ROWS {
+                if index > self.storage.count.read() { break; }
+                if (self.internal.field_at(index, 0) != parent as Field) |
+                    (self.internal.field_at(index, 2) != 0) { break; }
+                if (self.internal.field_at(index, 11) == 0) & (self.internal.key_at(index) == key) { known = true; break; }
+                if !self.internal.optional_reply(index) { break; }
+                index = (self.internal.field_at(index, 1) as u32) + 1;
+            }
+            if !known {
+                let probe = [0x45455a06, id, parent as Field, is_static as Field].concat(call);
+                debug_log_format("EEZ discovery {}", probe);
+                assert(false, probe);
+            }
+            let mut selected = index;
             if is_static {
-                self.internal.read_tree(index);
+                if self.internal.field_at(index, 13) == 1 {
+                    selected = self.internal.select_static_candidate(index, parent, key);
+                } else {
+                    self.internal.read_tree(index);
+                }
             } else {
                 self.storage.cursor.write(index + 1);
-                self.internal.deliver_children(index);
+                if self.internal.field_at(index, 8) == 1 {
+                    self.internal.deliver_children(index);
+                } else if (self.internal.field_at(index, 1) as u32) > index {
+                    let method = comptime { FunctionSelector::from_signature("reverting_callbacks(u32)") };
+                    avm::call(MAX_GAS, MAX_GAS, self.address, [method.to_field(), index as Field]);
+                    self.internal.check_rollback();
+                    self.storage.cursor.write((self.internal.field_at(index, 1) as u32) + 1);
+                }
                 assert(self.internal.field_at(index, 4) == 1, "unquoted Ethereum reply");
-                self.internal.emit_row(index, poseidon2_hash(self.internal.bytes_at(index)));
             }
-            self.internal.bytes_at(index)
+            (self.internal.field_at(selected, 8) == 1, self.internal.bytes_at(selected), selected)
         }
+    }
+
+    #[internal("public")]
+    fn optional_reply(index: u32) -> bool {
+        // These rows can remain unconsumed after a caught revert. The
+        // block candidate must independently account for actual calls.
+        (self.internal.field_at(index, 10) != 0) | (self.internal.field_at(index, 8) == 0) |
+            (self.internal.field_at(index, 3) == 1) | (self.internal.field_at(index, 11) == 1)
     }
 }

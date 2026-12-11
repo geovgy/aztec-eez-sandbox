@@ -185,7 +185,7 @@ During setup, `./eez register "$noirApp"` returns the Ethereum proxy for a remot
 
 Use the method and arguments of your **outer Ethereum transaction**. Scripts can save `{ "origin": "ethereum", "to": "...", "data": "0x..." }` and submit it with `./eez compose --file request.json`. To retry the same transaction even if the price has since changed, add `"id"` to the file or pass `--id ID` before the positional target.
 
-Composition requires a version 10 network. To keep an older network, set `export EEZ_RUN_DIR="$PWD/.state/v10"` before running `make eez-up` and the subsequent commands. The composer runs the outer call on a disposable fork of Anvil and simulates the discovered proxy calls on Aztec. If discovery succeeds, it stages an ordered bundle on Anvil with the batch posting first and the user's signed application transaction second. The strict local builder keeps the block only if both receipts succeed and the application executes the discovered proxy calls. Otherwise it restores the Anvil snapshot and the Aztec sequencer discards any provisional checkpoint. The receipt’s `ethereumTx` identifies the posting and `applicationTx` identifies the user's call.
+Composition requires a version 14 network. To keep an older network, set `export EEZ_RUN_DIR="$PWD/.state/v14"` before running `make eez-up` and the subsequent commands. The composer runs the outer call on a disposable fork of Anvil and simulates the discovered proxy calls on Aztec. If discovery succeeds, it stages an ordered bundle on Anvil with the batch posting first and the user's signed application transaction second. The strict local builder keeps the block only if both receipts succeed and the application executes the discovered proxy calls. Otherwise it restores the Anvil snapshot and the Aztec sequencer discards any provisional checkpoint. The receipt’s `ethereumTx` identifies the posting and `applicationTx` identifies the user's call.
 
 ### Compose an Aztec transaction
 
@@ -197,8 +197,10 @@ During setup, `./eez register "$evmApp"` returns the Aztec proxy for a remote Et
 
 The composer runs the outer Noir method in AVM simulation. Each time a registered proxy requests another result, it quotes the entire Ethereum call sequence at a pinned Anvil block. This lets a returned price determine the next call. In one signed Aztec transaction, the wallet loads the reply table, calls the application directly, and checks that the table was consumed. The application sees the wallet as `msg_sender`. The router answers its proxy calls but does not call the application. The publisher rejects a checkpoint if the bracketed calls fail or the Ethereum results do not match.
 
-Use a version 10 sandbox for direct Aztec composition as well.
+Use a version 14 sandbox for direct Aztec composition as well.
 If your existing Noir entry point authorizes only the source router, update it to authorize the wallet instead. Leave the inbound `eez_receive` router check in place.
+
+Identical static reads can return different values when their callbacks see local writes between the reads. Discovery preserves each occurrence. During settlement, the source tries the same-key replies in order against live read-only callback outcomes, without advancing the mutable lookup window. Unmatched attempts do not count as additional remote calls or appear in `results`.
 
 Both directions accept an encoded outer call as `./eez compose --chain CHAIN TARGET 0xCALLDATA`. For Noir, encode the four-byte native selector followed by up to 64 serialized 32-byte fields. The TypeScript entry points are `compose(az, {to, data})` for Ethereum and `composeAztec(az, to, data)` for Aztec.
 
@@ -275,7 +277,7 @@ remote_price=$("$cast_bin" calldata 'lastRemotePrice()')
   "[($evmApp,false,$local_price),($evmApp,false,$remote_price)]"
 ```
 
-Use `allowFailure=false` for required Multicall3 subcalls. If a child reaches a proxy and then reverts, discovery rejects the batch even when the aggregator catches that revert. Same-chain nesting that reaches a proxy is supported.
+Use `allowFailure=false` for required Multicall3 subcalls. A caught revert from the EEZ destination can return the revert bytes and let the application continue. If a separate local frame calls a proxy successfully and later reverts, the remote effects of that frame are rolled back too.
 
 With `compose`, a remote handler can call another proxy before returning, regardless of which chain originated the transaction. Each node can have its own children. A callback observes state changes made earlier in the same operation, and its caller can use the return value before it continues. The Ethereum contract sees the EEZ proxy for the actual Noir caller as `msg.sender`. The receipt's `results` array reports the originating application's proxy results, not the intermediate callbacks.
 
@@ -296,7 +298,15 @@ Ordinary Aztec transactions advance the native archive and its EEZ root together
 
 **Wire format and scope.** Each Noir buffer is a byte length followed by sixteen big-endian 128-bit chunks. The last chunk is padded on the right with zeros, and unused chunks are zero. For example an ABI-encoded `uint256(7)` is `[32, 0, 7, 0, …]`. This preserves all 256 bits of an EVM word. Each remote call supports up to 256 bytes of arguments after its selector and up to 256 bytes of return data. The optional local arguments in an explicit route have the same limit. The outer Ethereum multicall can carry a larger payload. The caller chooses its ABI. A void return is an all-zero buffer.
 
-The local composer supports public, zero-ETH call trees initiated on either chain. The CLI and Make entry points share the network’s submission lock. A rejected settlement or application revert aborts the composed action. Calls in a read-only subtree must all be static, and an Aztec sender used by a static Ethereum callback needs its Ethereum proxy deployed before composition. Private cross-chain calls, forwarding native ETH and retaining state after a caught cross-chain revert are outside this profile. Each application pair uses the same local ECDSA attester and development proving configuration as the counter demo.
+The local composer supports public, zero-ETH call trees initiated on either chain. The CLI and Make entry points share the network’s submission lock. An uncaught application revert or a rejected settlement aborts the composed action. Calls in a read-only subtree must all be static, and an Aztec sender used by a static Ethereum callback needs its Ethereum proxy deployed before composition. Private cross-chain calls and forwarding native ETH are outside this profile. Each application pair uses the same local ECDSA attester and development proving configuration as the counter demo.
+
+### Cross-chain revert data
+
+An Ethereum application can catch a failed EEZ call with `catch (bytes memory data)` or a low-level call. For exact Solidity ABI error bytes, the Noir receiver can call `avm::revert([0x45455a08].concat(packed_error))`, using the same 17-field packing as return data. Untagged Noir reverts are encoded as `AztecRevert(uint256[])` with the original AVM fields, provided the encoded error fits the 256-byte limit.
+
+On Aztec, `EthereumProxy.try_call_ethereum` and `try_static_call_ethereum` return `(success, data)`. A false result carries the original Ethereum revert bytes in the data buffer. The ordinary `call_ethereum` and `static_call_ethereum` methods propagate failure as an AVM revert prefixed by the same tag. A caught destination revert discards writes made by that call and its callbacks, while a later successful call can still commit.
+
+Forced rollback is distinct from a destination revert. Several remote calls can return successfully and see each other's writes inside a local frame. If that local frame then reverts and its caller catches the revert, the composer discards the corresponding remote writes and keeps the original success payloads in the receipt. The Ethereum registry uses EEZ `revertNextNCalls` for these spans and the Aztec router uses isolated AVM frames. The local publisher checks both chains' actual execution before committing the bundle, since frame reverts can erase logs. An identical mutable retry can reuse the same quote after a rollback. As with upstream, a retry whose inputs match but whose required result differs cannot select a different mutable outcome at the same execution position.
 
 ### Explicit-route compatibility
 

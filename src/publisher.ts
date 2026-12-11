@@ -1,6 +1,6 @@
 import type { BatchLeg } from './custom.ts';
 import type { TreeCall } from './call-tree.ts';
-import { rowHashes } from './replies.ts';
+import { verifiedCandidateTrace } from './avm-trace.ts';
 import { matchesRouterLog } from './custom-codec.ts';
 import { encodeFunctionData, multicall3Abi } from 'viem';
 import { read, has, save, artifact } from './state.ts';
@@ -12,18 +12,16 @@ import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
-import type { TxHash } from '@aztec-labs/stdlib/tx';
+import type { TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import type { Address, Hex } from 'viem';
 
 const routerTag = 0x45455a02n;
 const staticRouterTag = 0x45455a03n;
 const beginTag = 0x45455a10n;
 const finishTag = 0x45455a11n;
-const treeTag = 0x45455a12n;
 const tag = 0x45455an;
 type Row = { id: Hex; fromEthereum: boolean; result: number; isStatic: boolean; customFields?: bigint[];
-  aztecTx: Hex; hash: TxHash; scope?: 'begin' | 'finish' | 'missing'; sender?: Hex;
-  tree?: { index: number; identity: bigint; result: bigint } };
+  aztecTx: Hex; hash: TxHash; effect: TxEffect; scope?: 'begin' | 'finish' | 'missing'; sender?: Hex };
 type MandatoryCall = { target: Address; allowFailure: false; callData: Hex };
 const prepared = new WeakMap<Checkpoint, {
   proof: Awaited<ReturnType<typeof mockEpochProof>>;
@@ -35,16 +33,12 @@ function entries(checkpoint: Checkpoint): Row[] {
   const noir = has('deployment') ? read('deployment').noir : undefined;
   return checkpoint.blocks.flatMap((block) =>
     block.body.txEffects.flatMap((effect) => {
-      const base = { aztecTx: effect.txHash.toString(), hash: effect.txHash, fromEthereum: false, result: 0, isStatic: false };
+      const base = { aztecTx: effect.txHash.toString(), hash: effect.txHash, effect, fromEthereum: false, result: 0, isStatic: false };
       const rows: Row[] = effect.publicLogs.flatMap((log): Row[] => {
         const kind = log.fields[0]?.toBigInt();
         const address = log.contractAddress.toString();
         if ((kind === beginTag || kind === finishTag) && address === sourceRouter) {
           return [{ ...base, id: log.fields[1].toString(), sender: log.fields[2].toString(), scope: kind === beginTag ? 'begin' : 'finish' }];
-        }
-        if (kind === treeTag && address === sourceRouter) {
-          return [{ ...base, id: log.fields[1].toString(), tree: { index: Number(log.fields[2].toBigInt()),
-            identity: log.fields[3].toBigInt(), result: log.fields[4].toBigInt() } }];
         }
         if ((kind === routerTag || kind === staticRouterTag) && (address === router || address === sourceRouter)) {
           return [{ ...base, id: log.fields[1].toString(), fromEthereum: log.fields[2].toBigInt() === 1n,
@@ -128,12 +122,8 @@ async function prepareSettlement(checkpoint: Checkpoint): Promise<MandatoryCall 
       return row.id === id && row.aztecTx === aztecTx && row.fromEthereum === intent.fromEthereum &&
         row.isStatic === leg.isStatic && row.customFields && matchesRouterLog(row.customFields, leg.route);
     });
-  const expected = submitted && scopeMatches && intent?.tree?.length === rows.length
-    ? await Promise.all((intent.tree as TreeCall[]).map(rowHashes)) : undefined;
-  const byIndex = [...rows].sort((a, b) => (a.tree?.index ?? 0) - (b.tree?.index ?? 0));
-  const treeMatches = expected && byIndex.every((row, i) => row.id === id && row.aztecTx === aztecTx &&
-    row.tree?.index === i + 1 && row.tree.identity === expected[i].identity.toBigInt() &&
-    row.tree.result === expected[i].resultHash.toBigInt());
+  const tree = intent?.tree as TreeCall[] | undefined;
+  const treeMatches = tree && submitted && scopeMatches && rows.length === 0 && verifiedCandidateTrace(first.effect, tree);
   if (scopeMatches && (singleMatches || batchMatches || treeMatches) && !has('failed-' + id)) {
     const [parentArchive, [, previousEEZRoot]] = await Promise.all([
       rpc.readContract({

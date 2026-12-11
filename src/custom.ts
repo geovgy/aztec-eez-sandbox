@@ -23,7 +23,7 @@ const routerArtifact = () =>
   )));
 
 export async function enableCustom(az: AztecSession) {
-  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(read('network').customProtocolVersion)) {
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(read('network').customProtocolVersion)) {
     throw Error(
       'This network predates custom routing. Start a fresh network with EEZ_RUN_DIR=.state/custom make eez-up',
     );
@@ -265,8 +265,8 @@ type Router = Awaited<ReturnType<typeof customRouter>>;
 type Incoming = Pick<Route, 'noirApp' | 'evmApp' | 'data'> & { isStatic?: boolean };
 
 export async function compose(az: AztecSession, outer: OuterCall, operation?: Hex, requestedSender?: Hex) {
-  if (!(read('network').customProtocolVersion >= 10)) {
-    throw Error('Composition requires a version 10 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
+  if (!(read('network').customProtocolVersion >= 14)) {
+    throw Error('Composition requires a version 14 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
   }
   const sender = resolveRequestedSender(az, true, requestedSender);
   const bundleSender = sender ?? hexBytes(user.address, 'sender');
@@ -279,13 +279,16 @@ export async function compose(az: AztecSession, outer: OuterCall, operation?: He
   if (!intent) {
     const before = await az.node.getBlock('proposed');
     const calls = await withEthereumReplay(request, bundleSender, inspect => discoverTree(true, inspect, tree.inspect));
+    if (!('done' in await tree.inspect(calls, 0))) {
+      throw Error('Could not verify the complete Aztec execution');
+    }
     if (!before || !(await az.node.getBlock('proposed'))?.hash.equals(before.hash)) {
       throw Error('Aztec state changed during discovery. Retry the outer call');
     }
-    const staticOnly = calls.every(call => call.isStatic);
+    const lookupOnly = calls.filter(call => call.parent === 0).every(call => call.isStatic || !call.success || call.rollback);
     intent = { id, request, sender, bundleSender, outer: request.to, tree: calls, fromEthereum: true,
       result: 0, failAfterReturn: false,
-      readAnchor: staticOnly ? { id, checkpoint: before.checkpointNumber, archive: before.archive.root.toString() } : undefined };
+      readAnchor: lookupOnly ? { id, checkpoint: before.checkpointNumber, archive: before.archive.root.toString() } : undefined };
     save('intent-' + id, intent);
   }
   if (intent.readAnchor) {

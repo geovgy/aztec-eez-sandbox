@@ -84,11 +84,11 @@ if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
   first_account=$("$cast_bin" rpc --rpc-url "$rpc" eth_accounts | jq -er '.[0] | ascii_downcase')
   "$cast_bin" rpc --rpc-url "$rpc" eth_getTransactionByHash "$(jq -er '.applicationTx // .ethereumTx' <<<"$static")" |
     jq -e --arg first "$first_account" '(.from | ascii_downcase) == $first'
-  # A caught revert after a proxy call cannot be settled as a partial success.
+  # A caught local revert doesn't invalidate another successful proxy read.
   child=$("$cast_bin" calldata 'multicall(bytes[])' "[$remote_getter,$rejected]")
-  if error=$(./eez compose --chain ethereum "$multicall" 'aggregate3((address,bool,bytes)[])' \
-      "[($evm,true,$child),($evm,false,$remote_getter)]" 2>&1); then exit 1; fi
-  [[ "$error" == *'proxy call inside a reverted frame'* ]]
+  ./eez compose --chain ethereum "$multicall" 'aggregate3((address,bool,bytes)[])' \
+      "[($evm,true,$child),($evm,false,$remote_getter)]" |
+    jq -e --arg price "$(word 66)" '.status == "settled" and .results == [$price, $price] and (.aztecTx == null)'
 
   # The limit counts remote calls. Local children use no remote slots.
   five="$remote_getter,$remote_getter,$remote_getter,$remote_getter,$remote_getter"

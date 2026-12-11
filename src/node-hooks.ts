@@ -2,6 +2,7 @@ import { registerHooks } from 'node:module';
 
 const integration = new URL('./publisher.ts', import.meta.url).href;
 const bundle = new URL('./l1-bundle.ts', import.meta.url).href;
+const trace = new URL('./avm-trace.ts', import.meta.url).href;
 function replaceOnce(source: string, before: string, after: string) {
   if (
     !source.includes(before) ||
@@ -22,8 +23,23 @@ registerHooks({
       // deepest structured probe reply, even though its execution is dry.
       // This changes RPC trace collection, not the AVM execution limits.
       const line = 'maxDebugLogMemoryReads: this.config.rpcSimulatePublicMaxDebugLogMemoryReads';
-      return { ...loaded, source: replaceOnce(String(loaded.source), line,
-        line + ', maxCallStackDepth: 80, maxCallStackItems: 512, maxCalldataSizeInFields: 1024') };
+      const source = replaceOnce(String(loaded.source), line,
+        line + ', maxCallStackDepth: 80, maxCallStackItems: 512, maxCalldataSizeInFields: 1024');
+      return { ...loaded, source: 'import {withAvmTrace} from ' + JSON.stringify(trace) + ';\n' +
+        replaceOnce(source, 'await processor.process([\n                tx\n            ])',
+          'await withAvmTrace(() => processor.process([tx]))') };
+    }
+    if (url.endsWith('/simulator/dest/public/public_processor/public_processor.js')) {
+      const processed = 'const processedTx = makeProcessedTxFromTxWithPublicCalls(tx, this.globalVariables, avmProvingRequest, publicTxEffect, gasUsed, revertCode, revertReason);';
+      const source = replaceOnce(String(loaded.source), processed, processed + '\n        recordCandidateTrace(processedTx.txEffect, result);');
+      return { ...loaded, source: 'import {simulationDebugLogs,recordCandidateTrace} from ' + JSON.stringify(trace) + ';\n' +
+        replaceOnce(source, 'result.logs ?? []', 'simulationDebugLogs(result)') };
+    }
+    if (url.endsWith('/simulator/dest/public/public_tx_simulator/public_tx_simulator.js')) {
+      const source = replaceOnce(String(loaded.source), '}, this.config, txHint, this.globalVariables, this.protocolContracts);',
+        '}, candidateTraceConfig(txHash.toString(), this.config), txHint, this.globalVariables, this.protocolContracts);');
+      return { ...loaded, source: 'import {candidateTraceConfig} from ' +
+        JSON.stringify(trace) + ';\n' + source };
     }
     if (url.endsWith('/ethereum/dest/test/start_anvil.js')) {
       const line = "args.push('--hardfork', hardfork);";
@@ -63,8 +79,10 @@ registerHooks({
         'await this.rollbackOptimisticInsert(syncedToBlockNumber);';
       const beforeInsert =
         'await this.deps.archiver.addBlock(buildResult.block, consumedPrefixRef);';
+      const call = 'this.tryBuildBlock(checkpointBuilder, pendingTxs, nextBlockNumber, checkpointGlobals.timestamp, allowEmpty, checkpointNumber, streamingBundle)';
+      const traced = replaceOnce(String(loaded.source), 'await ' + call, 'await withBlockTrace(() => ' + call + ')');
       const source = replaceOnce(
-        String(loaded.source),
+        traced,
         beforeInsert,
         'await prepareProposal(checkpoint, this.deps.l2BlockSource, targetEpoch);\n            ' + beforeInsert,
       );
@@ -73,7 +91,7 @@ registerHooks({
         source:
           'import {prepareProposal, discard} from ' +
           JSON.stringify(integration) +
-          ';\n' +
+          ';\nimport {withBlockTrace} from ' + JSON.stringify(trace) + ';\n' +
           replaceOnce(
             source,
             original,
