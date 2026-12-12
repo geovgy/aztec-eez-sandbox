@@ -84,11 +84,16 @@ if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
   first_account=$("$cast_bin" rpc --rpc-url "$rpc" eth_accounts | jq -er '.[0] | ascii_downcase')
   "$cast_bin" rpc --rpc-url "$rpc" eth_getTransactionByHash "$(jq -er '.applicationTx // .ethereumTx' <<<"$static")" |
     jq -e --arg first "$first_account" '(.from | ascii_downcase) == $first'
-  # A caught local revert doesn't invalidate another successful proxy read.
+  # The receipt records the remote write's result while the caught revert discards its effects.
+  native_rollup=$(jq -er .native "$active/deployment.json")
+  aztec_checkpoint() { "$cast_bin" call --rpc-url "$rpc" "$native_rollup" 'getPendingCheckpointNumber()(uint256)'; }
+  before_caught_revert=$(aztec_checkpoint)
   child=$("$cast_bin" calldata 'multicall(bytes[])' "[$remote_getter,$rejected]")
   ./eez compose --chain ethereum "$multicall" 'aggregate3((address,bool,bytes)[])' \
       "[($evm,true,$child),($evm,false,$remote_getter)]" |
-    jq -e --arg price "$(word 66)" '.status == "settled" and .results == [$price, $price] and (.aztecTx == null)'
+    jq -e --arg price "$(word 66)" --arg rolled_back "$(word 27)" \
+      '.status == "settled" and .results == [$price, $rolled_back, $price] and (.aztecTx == null)'
+  [[ $(aztec_checkpoint) == "$before_caught_revert" ]]
 
   # The limit counts remote calls. Local children use no remote slots.
   five="$remote_getter,$remote_getter,$remote_getter,$remote_getter,$remote_getter"
