@@ -18,12 +18,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      - name: Set up macOS tools
-        if: runner.os == 'macOS'
+      - name: Set up Apple Silicon macOS tools
+        if: matrix.os == 'macos-15'
         run: |
           brew install bash coreutils jq python
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
+      - name: Set up Intel macOS tools
+        if: matrix.os == 'macos-15-intel'
+        run: |
+          # The runner provides jq and Python. Use Intel binaries for the other tools.
+          micromamba="$RUNNER_TEMP/micromamba"
+          curl -fsSL --retry 3 https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64 -o "$micromamba"
+          printf '%s  %s\n' 8421462a1ef1df9f7acd114f9e2a24c1332ce4f4e29f44465b4acb44e2755172 "$micromamba" | shasum -a 256 -c -
+          chmod +x "$micromamba"
+          export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/mamba"
+          tools="$RUNNER_TEMP/eez-ci-tools"
+          "$micromamba" create --yes --prefix "$tools" --override-channels --channel conda-forge bash coreutils flock
+          echo "$tools/bin" >> "$GITHUB_PATH"
       - name: Check Make command usage
         run: |
           check_usage() {
@@ -84,7 +96,8 @@ jobs:
           done < <(jq -r '.l1, .l2' .state/active/network.json)
       - name: Stop the local network
         if: always()
-        run: make network-down
+        run: |
+          if [[ -f .state/active/pid ]]; then make network-down; fi
       - name: Run upstream EEZ counter scenarios
         run: |
           make eez-reference

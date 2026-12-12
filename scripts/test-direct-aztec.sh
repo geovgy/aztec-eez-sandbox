@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after make counter-demo on a version 8 sandbox.
+# Run after make counter-demo.
 set -euo pipefail
 export LOG_LEVEL=silent
 active="${EEZ_RUN_DIR:-.state}/active"
@@ -60,19 +60,19 @@ JS
 # A native transaction that loads a table without finishing is not checkpointed.
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
-import { Contract } from '@aztec-labs/aztec.js/contracts';
-import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
-import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
+import { getAllFunctionAbis } from '@aztec-labs/stdlib/abi';
 import { aztec } from './src/aztec.ts';
-import { read } from './src/state.ts';
+import { sourceRouter } from './src/replies.ts';
 const az = await aztec();
 try {
-  const artifact = loadContractArtifact(JSON.parse(readFileSync('discovery-router/target/eez_discovery-SourceRouter.json', 'utf8')));
-  const router = Contract.at(AztecAddress.fromStringUnsafe(read('source-router').router), artifact, az.wallet);
+  const router = await sourceRouter(az);
+  const begin = getAllFunctionAbis(router.artifact).find(({ name }) => name === 'begin');
+  const table = begin?.parameters.find(({ name }) => name === 'rows')?.type;
+  assert.ok(table?.kind === 'array' && table.type.kind === 'array', 'Expected a fixed-size router row table');
+  const rows = Array.from({ length: table.length }, () => Array(table.type.length).fill(0n));
   const before = await az.node.getCheckpointNumber();
-  const { txHash } = await router.methods.begin(0x4242n, false, 0, 0, Array.from({ length: 16 }, () => Array(27).fill(0n)))
+  const { txHash } = await router.methods.begin(0x4242n, false, 0, 0, rows)
     .send({ from: az.alternate, wait: 'NO_WAIT' });
   let status;
   for (let i = 0; i < 100; ++i) {
