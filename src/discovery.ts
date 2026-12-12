@@ -24,8 +24,10 @@ const replayABI = parseAbi([
   'function replayAztecOrigin()',
   'function receiveCall(uint256 id) returns (bytes)',
   'function receiveStatic(uint256 id) view returns (bytes)',
+  'function replayMutable(uint256 id) returns (bytes)',
 ]);
 const staticReceiver = toFunctionSelector(replayABI[2]);
+const mutableReplay = toFunctionSelector(replayABI[3]);
 const markers = new Set([toFunctionSelector(replayABI[1]), staticReceiver]);
 const rowsABI = parseAbiParameters('(uint256 parent,uint256 scope,uint256 afterWrite,address proxy,address source,address target,bool fromEthereum,bool isStatic,bool success,bool ready,uint32 rollback,bytes data,bytes result)[]');
 
@@ -177,6 +179,15 @@ export async function withEthereumReplay<T>(outer: OuterCall | undefined, sender
       const prefix = calls.slice(0, seen.length + 1);
       const rollbacks = rollbackMasks(prefix.map(hit => hit.rollback), prefix.map(hit => !hit.isStatic));
       if (next) {
+        const replay = next.frame.calls?.find(child => child.from.toLowerCase() === manager.toLowerCase() &&
+          child.to?.toLowerCase() === manager.toLowerCase() &&
+          child.input.slice(0, 10) === mutableReplay);
+        if (replay) {
+          const { args: [row] } = decodeFunctionData({ abi: [replayABI[3]], data: replay.input });
+          const earlier = seen.findIndex(({ id }) => id === Number(row));
+          if (earlier >= 0 && (seen[earlier].call.success === false ||
+              (rollbacks[earlier] & ~rollbacks[seen.length]) !== 0)) return { retry: Number(row), rollbacks };
+        }
         const noirApp = await fork.readContract({ address: d.settlement, abi: settlementABI(),
           functionName: 'noirForProxy', args: [next.proxy] });
         if (noirApp === zeroHash) throw Error('Unknown Aztec target for ' + next.proxy + '. Register its Noir address first');

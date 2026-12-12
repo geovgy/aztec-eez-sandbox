@@ -185,7 +185,7 @@ During setup, `./eez register "$noirApp"` returns the Ethereum proxy for a remot
 
 Use the method and arguments of your **outer Ethereum transaction**. Scripts can save `{ "origin": "ethereum", "to": "...", "data": "0x..." }` and submit it with `./eez compose --file request.json`. To retry the same transaction even if the price has since changed, add `"id"` to the file or pass `--id ID` before the positional target.
 
-Composition requires a version 14 network. To keep an older network, set `export EEZ_RUN_DIR="$PWD/.state/v14"` before running `make eez-up` and the subsequent commands. The composer runs the outer call on a disposable fork of Anvil and simulates the discovered proxy calls on Aztec. If discovery succeeds, it stages an ordered bundle on Anvil with the batch posting first and the user's signed application transaction second. The strict local builder keeps the block only if both receipts succeed and the application executes the discovered proxy calls. Otherwise it restores the Anvil snapshot and the Aztec sequencer discards any provisional checkpoint. The receipt’s `ethereumTx` identifies the posting and `applicationTx` identifies the user's call.
+Composition requires a version 16 network. To keep an older network, set `export EEZ_RUN_DIR="$PWD/.state/v16"` before running `make eez-up` and the subsequent commands. The composer runs the outer call on a disposable fork of Anvil and simulates the discovered proxy calls on Aztec. If discovery succeeds, it stages an ordered bundle on Anvil with the batch posting first and the user's signed application transaction second. The strict local builder keeps the block only if both receipts succeed and the application executes the discovered proxy calls. Otherwise it restores the Anvil snapshot and the Aztec sequencer discards any provisional checkpoint. The receipt’s `ethereumTx` identifies the posting and `applicationTx` identifies the user's call.
 
 ### Compose an Aztec transaction
 
@@ -197,10 +197,12 @@ During setup, `./eez register "$evmApp"` returns the Aztec proxy for a remote Et
 
 The composer runs the outer Noir method in AVM simulation. Each time a registered proxy requests another result, it quotes the entire Ethereum call sequence at a pinned Anvil block. This lets a returned price determine the next call. In one signed Aztec transaction, the wallet loads the reply table, calls the application directly, and checks that the table was consumed. The application sees the wallet as `msg_sender`. The router answers its proxy calls but does not call the application. The publisher rejects a checkpoint if the bracketed calls fail or the Ethereum results do not match.
 
-Use a version 14 sandbox for direct Aztec composition as well.
+Use a version 16 sandbox for direct Aztec composition as well.
 If your existing Noir entry point authorizes only the source router, update it to authorize the wallet instead. Leave the inbound `eez_receive` router check in place.
 
-Identical static reads can return different values when their callbacks see local writes between the reads. Discovery preserves each occurrence. During settlement, the source tries the same-key replies in order against live read-only callback outcomes, without advancing the mutable lookup window. Unmatched attempts do not count as additional remote calls or appear in `results`.
+Identical static reads can return different values when their callbacks see local writes between the reads. Discovery preserves each occurrence. During settlement, the source tries the same-key replies in order against live read-only callback outcomes, without advancing the mutable lookup window. A caught revert undoes writes in the frame and restores the previous lookup window. Unmatched attempts do not count as additional remote calls or appear in `results`.
+
+This also applies inside a reentrant write. If the selected static reply reverts, the application can catch its revert data, change local state, and retry the same read. The retry checks the callback outcomes at the new state.
 
 Both directions accept an encoded outer call as `./eez compose --chain CHAIN TARGET 0xCALLDATA`. For Noir, encode the four-byte native selector followed by up to 64 serialized 32-byte fields. The TypeScript entry points are `compose(az, {to, data})` for Ethereum and `composeAztec(az, to, data)` for Aztec.
 

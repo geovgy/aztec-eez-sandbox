@@ -45,14 +45,50 @@ pub contract TreeCounter {
     #[external("public")]
     fn static_rate_changes() {
         assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        let _ = self.internal.read_changing_rates();
+    }
+
+    #[external("public")]
+    fn start_ethereum_nested_rates() -> u128 {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        let reply = self.call(EthereumProxy::at(self.storage.proxy.read()).call_ethereum(0x785f659f, [0; 17]));
+        assert((reply[0] == 32) & (reply[1] == 0), "invalid Ethereum nested rate result");
+        reply[2] as u128
+    }
+
+    #[external("public")]
+    fn static_rate_retry() {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        let initial = self.storage.ticks.read();
+        let method = comptime { FunctionSelector::from_signature("static_call_ethereum(u32,[Field;17])") };
+        let args: [Field; 17] = [0; 17];
+        self.storage.ticks.write(1);
+        avm::call(4294967295, 4294967295, self.storage.proxy.read(), [method.to_field(), 0x7b3856af].concat(args));
+        let success = avm::success_copy();
+        let data = avm::returndata_copy(0, avm::returndata_size());
+        let expected = [0x45455a08].concat(self.internal.rejection());
+        assert(!success & (data.len() == 18), "expected ordinary static proxy revert");
+        for i in 0..18 { assert(data[i] == expected[i], "wrong first revert"); }
+        self.storage.ticks.write(2);
+        let reply = self.call(EthereumProxy::at(self.storage.proxy.read()).static_call_ethereum(0x7b3856af, args));
+        assert((reply[0] == 32) & (reply[1] == 0) & (reply[2] == 2), "wrong retry quote");
+        self.storage.ticks.write(initial);
+    }
+
+    #[internal("public")]
+    fn read_changing_rates() -> u128 {
         let initial = self.storage.ticks.read();
         self.storage.ticks.write(1);
-        assert(self.internal.quote_aztec_rate() == 1, "wrong first quote");
+        let first = self.internal.quote_aztec_rate();
+        assert(first == 1, "wrong first quote");
         self.storage.ticks.write(2);
-        assert(self.internal.quote_aztec_rate() == 2, "wrong second quote");
+        let second = self.internal.quote_aztec_rate();
+        assert(second == 2, "wrong second quote");
         self.storage.ticks.write(1);
-        assert(self.internal.quote_aztec_rate() == 1, "wrong reset quote");
+        let third = self.internal.quote_aztec_rate();
+        assert(third == 1, "wrong reset quote");
         self.storage.ticks.write(initial);
+        100 * first + 10 * second + third
     }
 
     #[internal("public")]
@@ -76,6 +112,19 @@ pub contract TreeCounter {
     #[external("public")]
     fn start_catch_rethrow() {
         assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        self.internal.expect_ethereum_rejection();
+        let _ = self.internal.ethereum_step(0, 18446744073709551613);
+    }
+
+    #[external("public")]
+    fn repeat_failure() {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        self.internal.expect_ethereum_rejection();
+        self.internal.expect_ethereum_rejection();
+    }
+
+    #[internal("public")]
+    fn expect_ethereum_rejection() {
         let method = comptime { FunctionSelector::from_signature("call_ethereum(u32,[Field;17])") };
         let mut args = [0; 17];
         args[0] = 32;
@@ -86,7 +135,6 @@ pub contract TreeCounter {
         let expected = [0x45455a08].concat(self.internal.rejection());
         assert(!success & (data.len() == 18), "expected ordinary proxy revert");
         for i in 0..18 { assert(data[i] == expected[i], "wrong Ethereum revert data"); }
-        let _ = self.internal.ethereum_step(0, 18446744073709551613);
     }
 
     #[external("public")]
@@ -108,6 +156,68 @@ pub contract TreeCounter {
         args[0] = 32;
         let value = self.call(EthereumProxy::at(self.storage.proxy.read()).static_call_ethereum(0xb3738a72, args));
         assert(value[0] == 32, "missing Ethereum static response");
+        avm::revert([789]);
+    }
+
+    #[external("public")]
+    fn retry_enclosed_static(earlier_read: bool, enclosed_rate: u128, retry_rate: u128) {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        let initial = self.storage.ticks.read();
+        self.storage.ticks.write(1);
+        if earlier_read {
+            assert(self.internal.quote_aztec_rate() == 1, "wrong quote before enclosing frame");
+        }
+        let method = comptime { FunctionSelector::from_signature("enclosed_static_quote(u128)") };
+        avm::call(4294967295, 4294967295, self.address, [method.to_field(), enclosed_rate as Field]);
+        let success = avm::success_copy();
+        let data = avm::returndata_copy(0, avm::returndata_size());
+        assert(!success & (data.len() == 1), "expected enclosing quote revert");
+        assert(data[0] == 789, "wrong enclosing quote error");
+        assert(self.storage.ticks.read() == 1, "enclosing write survived");
+        self.storage.ticks.write(retry_rate);
+        assert(self.internal.quote_aztec_rate() == retry_rate, "wrong quote after enclosing revert");
+        if retry_rate != 1 {
+            self.storage.ticks.write(1);
+            assert(self.internal.quote_aztec_rate() == 1, "wrong quote after resetting the rate");
+        }
+        self.storage.ticks.write(initial);
+    }
+
+    #[external("public")]
+    fn enclosed_static_quote(rate: u128) {
+        assert(self.msg_sender() == self.address, "only fixture");
+        self.storage.ticks.write(rate);
+        assert(self.internal.quote_aztec_rate() == rate, "wrong quote inside enclosing frame");
+        self.storage.ticks.write(37);
+        avm::revert([789]);
+    }
+
+    #[external("public")]
+    fn retry_static_after_remote_write(keep_write: bool) {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        let initial = self.storage.ticks.read();
+        if keep_write {
+            let _ = self.internal.ethereum_step(0, 18446744073709551615);
+        }
+        self.storage.ticks.write(1);
+        assert(self.internal.quote_aztec_rate() == 1, "wrong quote before enclosing frame");
+        let method = comptime { FunctionSelector::from_signature("enclosed_write_and_quote()") };
+        avm::call(4294967295, 4294967295, self.address, [method.to_field()]);
+        let success = avm::success_copy();
+        let data = avm::returndata_copy(0, avm::returndata_size());
+        assert(!success & (data.len() == 1), "expected enclosing quote revert");
+        assert(data[0] == 789, "wrong enclosing quote error");
+        assert(self.storage.ticks.read() == 1, "enclosing write survived");
+        assert(self.internal.quote_aztec_rate() == 1, "wrong quote after enclosing revert");
+        self.storage.ticks.write(initial);
+    }
+
+    #[external("public")]
+    fn enclosed_write_and_quote() {
+        assert(self.msg_sender() == self.address, "only fixture");
+        let _ = self.internal.ethereum_step(0, 18446744073709551615);
+        self.storage.ticks.write(2);
+        assert(self.internal.quote_aztec_rate() == 2, "wrong quote inside enclosing frame");
         avm::revert([789]);
     }
 
@@ -163,6 +273,7 @@ pub contract TreeCounter {
         assert(!success & (data.len() == 1), "expected enclosing Aztec revert");
         let result = self.internal.ethereum_step(1, 18446744073709551615);
         assert(data[0] == result as Field, "retry changed response");
+        let _ = self.internal.quote_aztec_rate();
         let _ = self.internal.ethereum_step(0, 18446744073709551613);
     }
 
@@ -198,9 +309,14 @@ pub contract TreeCounter {
             0
         } else if selector == 0xcd84b722 {
             self.internal.step(hops)
-        } else if selector == 0x999b93af {
+        } else if selector == 0x785f659f {
+            self.internal.read_changing_rates()
+        } else if (selector == 0x999b93af) | (selector == 0x7b3856af) {
             let result = self.call(EthereumProxy::at(self.storage.proxy.read()).static_call_ethereum(0x2bedec3f, [0; 17]));
             assert(result[0] == 32, "missing Ethereum rate");
+            if (selector == 0x7b3856af) & (result[2] == 1) {
+                avm::revert([0x45455a08].concat(self.internal.rejection()));
+            }
             result[2] as u128
         } else {
             assert(selector == 0xb3738a72, "unknown selector");

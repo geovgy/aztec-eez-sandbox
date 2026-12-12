@@ -59,8 +59,8 @@ function noirFields(data: Hex) {
 type AztecCall = { to: Hex; data: Hex };
 
 function requireDirectAztec() {
-  if (!(read('network').customProtocolVersion >= 14)) {
-    throw Error('Composition requires a version 14 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
+  if (!(read('network').customProtocolVersion >= 16)) {
+    throw Error('Composition requires a version 16 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
   }
 }
 

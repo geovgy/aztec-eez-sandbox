@@ -26,7 +26,7 @@ const contracts = {
   LocalBundlePoster: ['composedBundleDigest', 'postComposedBundle', 'BundlePosted', 'BatchSettled', 'StaticBatchSettled'],
   LocalCounter: ['value', 'increment'],
   LocalCaller: ['stored', 'incrementAztec', 'incrementAztecBefore'],
-  TreeCounter: ['bind', 'step', 'peek', 'ticks', 'catchFailure', 'catchReadFailure', 'staticRateChanges', 'forceRollback', 'forceIdenticalRetry', 'Rejected'],
+  TreeCounter: ['bind', 'step', 'peek', 'ticks', 'catchFailure', 'repeatFailure', 'catchReadFailure', 'staticRateChanges', 'staticRateRetry', 'startAztecNestedRates', 'forceRollback', 'forceIdenticalRetry', 'Rejected'],
   SwapVault: ['tokenA', 'tokenB', 'pool', 'bindProxy', 'swap'],
   SwapPool: ['quote', 'swap'],
 };

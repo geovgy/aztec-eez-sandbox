@@ -40,8 +40,14 @@ contract LocalDiscovery {
     }
 
     function executeCrossChainCall(address source, bytes calldata data) external returns (bytes memory) {
+        return this.replayMutable(lookup(program(), source, data, false, 0));
+    }
+
+    // The traced self-call identifies the selected row even when its frame
+    // reverts and the next attempt finds the same entry again.
+    function replayMutable(uint256 id) external returns (bytes memory) {
+        require(msg.sender == address(this), "only replay");
         Row[] memory rows = program();
-        uint256 id = lookup(rows, source, data, false, 0);
         lastWrite = id;
         children(id, rows, id, rows.length, 0);
         if (!rows[id - 1].success) fail(rows[id - 1].result);

@@ -7,6 +7,8 @@ interface ITreeCounter {
     function failAfterCallback(uint32 hops) external;
     function readFailure() external view;
     function quote() external view returns (uint256);
+    function quoteWithRateFailure() external view returns (uint256);
+    function nestedRates() external returns (uint256);
 }
 
 contract TreeCounter is ITreeCounter {
@@ -44,11 +46,21 @@ contract TreeCounter is ITreeCounter {
 
     function catchFailure(uint32 hops, bool keepGoing) external {
         require(msg.sender == owner || msg.sender == peer, "unexpected Ethereum caller");
+        expectRejection(hops);
+        if (keepGoing) ITreeCounter(peer).step(1, type(uint64).max);
+    }
+
+    function repeatFailure() external {
+        require(msg.sender == owner, "unexpected Ethereum caller");
+        expectRejection(2);
+        expectRejection(2);
+    }
+
+    function expectRejection(uint32 hops) private {
         try ITreeCounter(peer).failAfterCallback(hops) { revert("expected failure"); }
         catch (bytes memory data) {
             require(keccak256(data) == keccak256(abi.encodeWithSelector(Rejected.selector, 123)), "wrong revert data");
         }
-        if (keepGoing) ITreeCounter(peer).step(1, type(uint64).max);
     }
 
     function readFailure() external pure {
@@ -59,14 +71,47 @@ contract TreeCounter is ITreeCounter {
 
     function quoteAztecRate() external view returns (uint256) { return ITreeCounter(peer).peek(0); }
 
-    function staticRateChanges() external {
+    function quoteWithRateFailure() external view returns (uint256) {
+        uint256 rate = ITreeCounter(peer).peek(0);
+        if (rate == 1) revert Rejected(123);
+        return rate;
+    }
+
+    function staticRateRetry() external {
         require(msg.sender == owner, "unexpected Ethereum caller");
         rateValue = 1;
-        require(ITreeCounter(peer).quote() == 1, "wrong first quote");
+        (bool ok, bytes memory data) = peer.staticcall(abi.encodeCall(ITreeCounter.quoteWithRateFailure, ()));
+        require(!ok && keccak256(data) == keccak256(abi.encodeWithSelector(Rejected.selector, 123)), "wrong first revert");
         rateValue = 2;
-        require(ITreeCounter(peer).quote() == 2, "wrong second quote");
+        require(ITreeCounter(peer).quoteWithRateFailure() == 2, "wrong retry quote");
+    }
+
+    function staticRateChanges() external {
+        require(msg.sender == owner, "unexpected Ethereum caller");
+        readChangingRates();
+    }
+
+    function startAztecNestedRates() external returns (uint256) {
+        require(msg.sender == owner, "unexpected Ethereum caller");
+        return ITreeCounter(peer).nestedRates();
+    }
+
+    function nestedRates() external returns (uint256) {
+        require(msg.sender == peer, "unexpected Ethereum caller");
+        return readChangingRates();
+    }
+
+    function readChangingRates() private returns (uint256) {
         rateValue = 1;
-        require(ITreeCounter(peer).quote() == 1, "wrong reset quote");
+        uint256 first = ITreeCounter(peer).quote();
+        require(first == 1, "wrong first quote");
+        rateValue = 2;
+        uint256 second = ITreeCounter(peer).quote();
+        require(second == 2, "wrong second quote");
+        rateValue = 1;
+        uint256 third = ITreeCounter(peer).quote();
+        require(third == 1, "wrong reset quote");
+        return 100 * first + 10 * second + third;
     }
 
     function catchReadFailure() external view {

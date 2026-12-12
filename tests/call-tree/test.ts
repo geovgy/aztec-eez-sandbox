@@ -6,6 +6,7 @@ import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { compose, registerProxy } from '../../src/custom.ts';
 import { ethereum, ethereumAccounts, evmWallet } from '../../src/ethereum.ts';
 import { loadArtifact } from '../../src/replies.ts';
+import { children, type TreeCall } from '../../src/call-tree.ts';
 import { artifact, has, read } from '../../src/state.ts';
 
 const az = await aztec();
@@ -76,6 +77,76 @@ try {
   assert.deepEqual(await values(), [6n, 6n]);
   console.log('PASS identical Aztec static reads select the EEZ candidate with the live callback value');
 
+  for (const fromEthereum of [true, false]) {
+    const receipt = fromEthereum ? await compose(az, {
+      to: eth.address, data: encodeFunctionData({ abi, functionName: 'startAztecNestedRates' }),
+    }, undefined, sender.address) : await l2Call('start_ethereum_nested_rates()', []);
+    assert.equal(receipt.status, 'settled');
+    assert.ok(receipt.aztecTx);
+    assert.deepEqual(receipt.results.map((value: string) => BigInt(value)), [121n]);
+    const tree = read('intent-' + receipt.id).tree as TreeCall[];
+    assert.equal(tree.length, 7);
+    assert.deepEqual(children(tree, 0).map(({ id }) => id), [1]);
+    const reads = children(tree, 1);
+    assert.equal(new Set(reads.map(({ call }) => call.data)).size, 1);
+    assert.deepEqual(reads.map(({ call }) => [call.fromEthereum, call.isStatic, BigInt(call.result)]),
+      [1n, 2n, 1n].map(value => [!fromEthereum, true, value]));
+    assert.deepEqual(reads.map(({ id }) => children(tree, id).map(({ call }) => BigInt(call.result))),
+      [[1n], [2n], [1n]]);
+    assert.deepEqual(await values(), [6n, 6n]);
+    console.log(`PASS ${fromEthereum ? 'Aztec' : 'Ethereum'} reentrant static reads see local writes inside one remote frame`);
+  }
+
+  const rejection = encodeErrorResult({ abi, errorName: 'Rejected', args: [123n] });
+  for (const fromEthereum of [true, false]) {
+    const receipt = fromEthereum ? await compose(az, {
+      to: eth.address, data: encodeFunctionData({ abi, functionName: 'staticRateRetry' }),
+    }, undefined, sender.address) : await l2Call('static_rate_retry()', []);
+    assert.equal(receipt.status, 'settled');
+    assert.equal(receipt.results[0], rejection);
+    assert.deepEqual(receipt.results.slice(1).map((value: string) => BigInt(value)), [2n]);
+    const tree = read('intent-' + receipt.id).tree as TreeCall[];
+    assert.deepEqual(children(tree, 0).map(({ call }) => [call.isStatic, call.success]), [[true, false], [true, true]]);
+    assert.deepEqual(await values(), [6n, 6n]);
+    console.log(`PASS ${fromEthereum ? 'Ethereum' : 'Aztec'} catches an ordinary static revert and retries after a local write`);
+  }
+
+  for (const { earlierRead, enclosedRate, retryRate, expected } of [
+    { earlierRead: false, enclosedRate: 1, retryRate: 2, expected: [1n, 2n, 1n] },
+    { earlierRead: false, enclosedRate: 1, retryRate: 1, expected: [1n, 1n] },
+    { earlierRead: true, enclosedRate: 1, retryRate: 1, expected: [1n, 1n, 1n] },
+    { earlierRead: true, enclosedRate: 2, retryRate: 1, expected: [1n, 2n, 1n] },
+  ]) {
+    const receipt = await l2Call('retry_enclosed_static(bool,u128,u128)',
+      [earlierRead ? '1' : '0', String(enclosedRate), String(retryRate)]);
+    assert.equal(receipt.status, 'settled');
+    assert.ok(receipt.aztecTx);
+    assert.deepEqual(receipt.results.map((value: string) => BigInt(value)), expected);
+    const tree = read('intent-' + receipt.id).tree as TreeCall[];
+    const reads = children(tree, 0);
+    assert.equal(new Set(reads.map(({ call }) => call.data)).size, 1);
+    assert.deepEqual(reads.map(({ call }) => [call.isStatic, call.success, BigInt(call.result)]),
+      expected.map(value => [true, true, value]));
+    assert.deepEqual(reads.map(({ id }) => children(tree, id).map(({ call }) => BigInt(call.result))),
+      expected.map(value => [value]));
+    assert.deepEqual(await values(), [6n, 6n]);
+    if (earlierRead) assert.equal(reads.at(-1)?.call.replayOf, reads[0].id);
+    console.log(`PASS Aztec retries after a caught enclosing revert and reads ${expected.join(', ')} (${earlierRead ? 'with' : 'without'} an earlier read)`);
+  }
+
+  for (const fromEthereum of [true, false]) {
+    const receipt = fromEthereum ? await compose(az, {
+      to: eth.address, data: encodeFunctionData({ abi, functionName: 'repeatFailure' }),
+    }, undefined, sender.address) : await l2Call('repeat_failure()', []);
+    assert.equal(receipt.status, 'settled');
+    assert.deepEqual(receipt.results, [rejection, rejection]);
+    const tree = read('intent-' + receipt.id).tree as TreeCall[];
+    assert.equal(tree.length, 6);
+    assert.deepEqual(children(tree, 0).map(({ call }) => [call.isStatic, call.success]), [[false, false], [false, false]]);
+    assert.deepEqual(await values(), [6n, 6n]);
+    console.log(`PASS ${fromEthereum ? 'Ethereum' : 'Aztec'} catches both attempts of the same naturally reverting write`);
+  }
+
   const checkpoint = await az.node.getCheckpointNumber();
   const block = await rpc.getBlockNumber({ cacheTime: 0 });
   const failed = await compose(az, step(block), undefined, sender.address);
@@ -104,7 +175,6 @@ try {
   assert.deepEqual(await values(), [7n, 6n]);
   console.log('PASS stale data in an Aztec-origin call tree reverts both chains and retains the independent write');
 
-  const rejection = encodeErrorResult({ abi, errorName: 'Rejected', args: [123n] });
   const catchAztec = (keepGoing: boolean) => compose(az, {
     to: eth.address, data: encodeFunctionData({ abi, functionName: 'catchFailure', args: [2, keepGoing] }),
   }, undefined, sender.address);
@@ -187,9 +257,9 @@ try {
 
   const aztecRetry = await l2Call('start_identical_retry()', []);
   assert.equal(aztecRetry.status, 'settled');
-  assert.deepEqual(aztecRetry.results.map((result: string) => BigInt(result)), [29n, 29n, 16n]);
+  assert.deepEqual(aztecRetry.results.map((result: string) => BigInt(result)), [29n, 29n, 14n, 16n]);
   assert.deepEqual(await values(), [16n, 14n]);
-  console.log('PASS Aztec retries the identical remote write and callback, then commits a distinct write');
+  console.log('PASS Aztec retries the identical remote write and callback, then reads the new state and commits a distinct write');
 
   const staticRates = await compose(az, {
     to: eth.address, data: encodeFunctionData({ abi, functionName: 'staticRateChanges' }),
@@ -199,6 +269,26 @@ try {
   assert.equal(staticRates.aztecTx, undefined);
   assert.deepEqual(await values(), [16n, 14n]);
   console.log('PASS identical Ethereum static reads select the EEZ candidate with the live callback value');
+
+  for (const keepWrite of [false, true]) {
+    const [beforeEthereum, beforeAztec] = await values();
+    const retained = beforeEthereum + BigInt(keepWrite);
+    const receipt = await l2Call('retry_static_after_remote_write(bool)', [keepWrite ? '1' : '0']);
+    assert.equal(receipt.status, 'settled');
+    assert.ok(receipt.aztecTx);
+    assert.deepEqual(receipt.results.map((result: string) => BigInt(result)),
+      [...(keepWrite ? [retained] : []), 1n, retained + 1n, 2n, 1n]);
+    const tree = read('intent-' + receipt.id).tree as TreeCall[];
+    const crossings = children(tree, 0).slice(keepWrite ? 1 : 0);
+    assert.deepEqual(crossings.map(({ call }) => [call.isStatic, call.success, !!call.rollback]),
+      [[true, true, false], [false, true, true], [true, true, true], [true, true, false]]);
+    const reads = crossings.filter(({ call }) => call.isStatic);
+    assert.equal(new Set(reads.map(({ call }) => call.data)).size, 1);
+    assert.deepEqual(reads.map(({ id }) => children(tree, id).map(({ call }) => BigInt(call.result))),
+      [[1n], [2n], [1n]]);
+    assert.deepEqual(await values(), [retained, beforeAztec]);
+    console.log(`PASS Aztec restores the static lookup window after reverting a remote write (${keepWrite ? 'with' : 'without'} an earlier committed write)`);
+  }
 
 } finally {
   await az.wallet.stop();

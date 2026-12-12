@@ -29,6 +29,7 @@ pub contract SourceRouter {
         initiator: PublicMutable<AztecAddress, Context>,
         from_ethereum: PublicMutable<bool, Context>,
         cursor: PublicMutable<u32, Context>,
+        mutable_position: PublicMutable<u32, Context>,
         count: PublicMutable<u32, Context>,
         scope: PublicMutable<u32, Context>,
         static_scope: PublicMutable<u32, Context>,
@@ -71,6 +72,7 @@ pub contract SourceRouter {
         self.storage.initiator.write(sender);
         self.storage.from_ethereum.write(from_ethereum);
         self.storage.cursor.write(1);
+        self.storage.mutable_position.write(0);
         self.storage.count.write(count);
         self.storage.scope.write(0);
         self.storage.static_scope.write(0);
@@ -153,7 +155,8 @@ pub contract SourceRouter {
         else if offset == 10 { ((meta >> 72) & 0x7fffffff) as Field }
         else if offset == 11 { ((meta >> 103) & 1) as Field }
         else if offset == 12 { ((meta >> 104) & 31) as Field }
-        else { ((meta >> 109) & 1) as Field }
+        else if offset == 13 { ((meta >> 109) & 1) as Field }
+        else { ((meta >> 110) & 1) as Field }
     }
 
     #[internal("public")]
@@ -210,7 +213,9 @@ pub contract SourceRouter {
             } else {
                 self.storage.cursor.write(index + 1);
                 let old = self.storage.scope.read();
+                let old_position = self.storage.mutable_position.read();
                 self.storage.scope.write(index);
+                self.storage.mutable_position.write(0);
                 let result = self.internal.deliver(index, false);
                 self.internal.verify_result(index, result);
                 if result[0] == 0 {
@@ -220,6 +225,7 @@ pub contract SourceRouter {
                     assert(self.storage.cursor.read() == (self.internal.field_at(index, 1) as u32) + 1, "unused Aztec EEZ callbacks");
                 }
                 self.storage.scope.write(old);
+                self.storage.mutable_position.write(old_position);
             }
         }
     }
@@ -371,8 +377,7 @@ pub contract SourceRouter {
     }
 
     #[internal("public")]
-    fn select_static_candidate(index: u32, parent: u32, key: Field) -> u32 {
-        let after_write = self.internal.field_at(index, 12);
+    fn select_static_candidate(index: u32, parent: u32, key: Field, after_write: Field, discovery: bool) -> u32 {
         let count = self.storage.count.read();
         let method = comptime { FunctionSelector::from_signature("check_static_candidate(u32)") };
         let mut selected = 0;
@@ -383,6 +388,13 @@ pub contract SourceRouter {
                 (self.internal.field_at(candidate, 2) == 0) & (self.internal.field_at(candidate, 3) == 1) &
                 (self.internal.field_at(candidate, 11) == 0) & (self.internal.field_at(candidate, 12) == after_write) &
                 (self.internal.key_at(candidate) == key) {
+                if discovery & (self.internal.field_at(candidate, 4) == 0) {
+                    // Earlier quotes have already been ruled out against
+                    // live state. Run the focused probe for this new quote.
+                    self.internal.read_tree(candidate);
+                    selected = candidate;
+                    break;
+                }
                 avm::call(MAX_GAS, MAX_GAS, self.address, [method.to_field(), candidate as Field]);
                 let ok = avm::success_copy();
                 let raw = avm::returndata_copy(0, avm::returndata_size());
@@ -391,10 +403,13 @@ pub contract SourceRouter {
                 if raw[0] == 1 { selected = candidate; break; }
             }
         }
-        assert(selected != 0, "no matching static EEZ candidate");
-        // Move the local delivery-plan position, not the mutable lookup
-        // window. The next read can select an earlier candidate again.
-        self.storage.cursor.write((self.internal.field_at(index, 1) as u32) + 1);
+        if selected != 0 {
+            // A discovery retry can reach a new occurrence after the proxy
+            // restores its cursor. During settlement the planned position
+            // advances independently of the candidate that was selected.
+            let consumed = if discovery & (selected > index) { selected } else { index };
+            self.storage.cursor.write((self.internal.field_at(consumed, 1) as u32) + 1);
+        }
         selected
     }
 
@@ -426,13 +441,20 @@ pub contract SourceRouter {
             (self.internal.field_at(match_index, 8) == 1, self.internal.bytes_at(match_index), match_index)
         } else {
             let parent = self.storage.scope.read();
+            // Skipping stale plan rows must not move the live lookup window.
+            // AVM rolls this position back together with the enclosing writes.
+            let after_write = self.storage.mutable_position.read() as Field;
             let mut index = self.storage.cursor.read();
             let mut known = false;
             for _ in 0..MAX_ROWS {
                 if index > self.storage.count.read() { break; }
                 if (self.internal.field_at(index, 0) != parent as Field) |
                     (self.internal.field_at(index, 2) != 0) { break; }
-                if (self.internal.field_at(index, 11) == 0) & (self.internal.key_at(index) == key) { known = true; break; }
+                let in_window = !is_static | (self.internal.field_at(index, 12) == after_write);
+                if in_window & (self.internal.field_at(index, 11) == 0) & (self.internal.key_at(index) == key) {
+                    known = true;
+                    break;
+                }
                 if !self.internal.optional_reply(index) { break; }
                 index = (self.internal.field_at(index, 1) as u32) + 1;
             }
@@ -444,7 +466,14 @@ pub contract SourceRouter {
             let mut selected = index;
             if is_static {
                 if self.internal.field_at(index, 13) == 1 {
-                    selected = self.internal.select_static_candidate(index, parent, key);
+                    let discovery = self.internal.field_at(index, 14) == 1;
+                    selected = self.internal.select_static_candidate(index, parent, key, after_write, discovery);
+                    if (selected == 0) & discovery {
+                        let probe = [0x45455a06, id, parent as Field, 1].concat(call);
+                        debug_log_format("EEZ discovery {}", probe);
+                        assert(false, probe);
+                    }
+                    assert(selected != 0, "no matching static EEZ candidate");
                 } else {
                     self.internal.read_tree(index);
                 }
@@ -452,6 +481,7 @@ pub contract SourceRouter {
                 self.storage.cursor.write(index + 1);
                 if self.internal.field_at(index, 8) == 1 {
                     self.internal.deliver_children(index);
+                    self.storage.mutable_position.write(index);
                 } else if (self.internal.field_at(index, 1) as u32) > index {
                     let method = comptime { FunctionSelector::from_signature("reverting_callbacks(u32)") };
                     avm::call(MAX_GAS, MAX_GAS, self.address, [method.to_field(), index as Field]);

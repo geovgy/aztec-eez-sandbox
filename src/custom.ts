@@ -23,7 +23,7 @@ const routerArtifact = () =>
   )));
 
 export async function enableCustom(az: AztecSession) {
-  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(read('network').customProtocolVersion)) {
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(read('network').customProtocolVersion)) {
     throw Error(
       'This network predates custom routing. Start a fresh network with EEZ_RUN_DIR=.state/custom make eez-up',
     );
@@ -265,8 +265,8 @@ type Router = Awaited<ReturnType<typeof customRouter>>;
 type Incoming = Pick<Route, 'noirApp' | 'evmApp' | 'data'> & { isStatic?: boolean };
 
 export async function compose(az: AztecSession, outer: OuterCall, operation?: Hex, requestedSender?: Hex) {
-  if (!(read('network').customProtocolVersion >= 14)) {
-    throw Error('Composition requires a version 14 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
+  if (!(read('network').customProtocolVersion >= 16)) {
+    throw Error('Composition requires a version 16 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
   }
   const sender = resolveRequestedSender(az, true, requestedSender);
   const bundleSender = sender ?? hexBytes(user.address, 'sender');

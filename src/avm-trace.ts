@@ -183,7 +183,8 @@ export function verifyAztecTrace(tree: readonly TreeCall[], fromEthereum: boolea
       const physical = call.replayOf ?? id;
       const options = windows.get(physical)?.candidates ?? [];
       const attempts = hit.children.filter(isCandidate);
-      if (settling && call.isStatic && staticRoot(tree, physical) === physical && options.length > 1) {
+      const search = call.isStatic && staticRoot(tree, physical) === physical;
+      if (search && ((settling && options.length > 1) || attempts.length)) {
         if (!attempts.length || attempts.some((attempt, n) => Number(attempt.data[1]) !== options[n] ||
             attempt.output?.[0] !== BigInt(n === attempts.length - 1)) || Number(attempts.at(-1)!.data[1]) !== selected) {
           throw Error('Aztec static candidates were not checked in lookup order at EEZ row ' + id);

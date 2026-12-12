@@ -55,14 +55,21 @@ async function rowHashes(call: UnquotedCall) {
 async function program(calls: readonly UnquotedCall[], settle: boolean) {
   if (calls.length > MAX_CROSSINGS) throw Error('EEZ tree exceeds the router row count');
   const windows = staticReplyWindows(calls);
-  const search = (id: number) => settle && (windows.get(id)?.candidates.length ?? 0) > 1;
+  const search = (id: number) => {
+    const candidates = windows.get(id)?.candidates ?? [];
+    // An enclosing revert can restore the cursor even after a successful
+    // read. Recheck a quoted row against live callbacks during discovery.
+    // An unquoted occurrence still needs its own focused simulation.
+    return settle ? candidates.length > 1 : candidates.length > 0 && calls[id - 1].result !== undefined;
+  };
   const rows = await Promise.all(calls.map(async (call, i) => {
     const { identity, resultHash, selector, args, result } = await rowHashes(call);
     const pinOutcome = call.result !== undefined && (call.success === false || discardsAztecLogs(calls, i) ||
       (call.isStatic && search(staticRoot(calls, i + 1))));
     const key = call.fromEthereum ? (pinOutcome ? resultHash : 0n) : identity;
     const flags = BigInt(call.rollback) | (call.replayOf === undefined ? 0n : 1n << 31n) |
-      (BigInt(windows.get(i + 1)?.afterWrite ?? 0) << 32n) | (search(i + 1) ? 1n << 37n : 0n);
+      (BigInt(windows.get(i + 1)?.afterWrite ?? 0) << 32n) | (search(i + 1) ? 1n << 37n : 0n) |
+      (!settle ? 1n << 38n : 0n);
     return [BigInt(call.parent), BigInt(subtreeEnd(calls, i + 1)), call.fromEthereum ? 1n : 0n,
       call.isStatic ? 1n : 0n, call.result !== undefined ? 1n : 0n,
       BigInt(call.noirApp), BigInt(call.evmApp), selector, key, call.success === false ? 0n : 1n,
@@ -133,14 +140,16 @@ export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, 
     const extra = inspected?.[seen.length];
     const selected = Number(extra?.output?.[18] ?? 0n);
     const quoted = calls[selected - 1];
-    const earlier = rollbacks?.[seen.findIndex(({ id }) => id === selected)] ?? 0;
+    const previous = seen.findIndex(({ id }) => id === selected);
+    const earlier = rollbacks?.[previous] ?? 0;
     const leftFrame = earlier & ~(rollbacks?.[seen.length] ?? 0);
-    if (selected && quoted?.parent === focus && !quoted.isStatic && leftFrame &&
-        quoted.result !== undefined && extra && matchesAztecCall(quoted, extra.data) &&
-        !extra.reverted) {
-      // The restored cursor reused a quoted subtree before reaching the
-      // next probe. Clone the logical occurrence, not a second VM result.
-      // Settlement independently checks both actual executions.
+    // A static lookup can select an earlier quote from the same window. The
+    // selected row identifies the quote, independently of this read's frame.
+    if (previous >= 0 && quoted?.parent === focus && quoted.result !== undefined &&
+        extra && !extra.reverted && matchesAztecCall(quoted, extra.data) &&
+        (quoted.isStatic || quoted.success === false || leftFrame !== 0)) {
+      // Record another logical occurrence of the quoted subtree. Settlement
+      // independently checks both actual executions.
       return { retry: selected, rollbacks };
     }
     if (fields.length) {

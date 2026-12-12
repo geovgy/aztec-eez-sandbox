@@ -35,7 +35,8 @@ export function staticRoot(plan: readonly UnquotedCall[], id: number) {
 }
 
 // Static reads share a lookup window until a successful mutable sibling
-// changes it. A write in a scope already rolled back is not part of it.
+// changes it. A rolled-back write drops out, and a replay keeps its physical
+// row ID because that is the position the router will record.
 export function staticReplyWindows(plan: readonly UnquotedCall[]) {
   const windows = new Map<number, { afterWrite: number; candidates: number[] }>();
   const groups = new Map<string, number[]>();
@@ -45,7 +46,7 @@ export function staticReplyWindows(plan: readonly UnquotedCall[]) {
     for (let j = 0; j < i; ++j) {
       const prior = plan[j];
       if (prior.parent === call.parent && !prior.isStatic && prior.success &&
-          (prior.rollback & call.rollback) === prior.rollback) afterWrite = j + 1;
+          (prior.rollback & call.rollback) === prior.rollback) afterWrite = prior.replayOf ?? j + 1;
     }
     const key = [call.parent, afterWrite, call.noirApp, call.evmApp, call.data].join('/').toLowerCase();
     const candidates = groups.get(key) ?? [];
@@ -115,14 +116,19 @@ export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: I
         const end = subtreeEnd(calls, probe.retry);
         const offset = calls.length + 1 - probe.retry;
         const rollback = probe.rollbacks?.[siblings.length] ?? 0;
-        if (onEthereum || !source || source.parent !== focus || !source.rollback ||
-            source.result === undefined || (source.rollback & ~rollback) === 0) {
+        if (!source || source.fromEthereum !== onEthereum || source.parent !== focus || source.result === undefined ||
+            (!source.isStatic && source.success !== false && (source.rollback & ~rollback) === 0)) {
           throw Error('Invalid EEZ retry after source rollback');
         }
         const replay = calls.slice(probe.retry - 1, end);
         if (calls.length + replay.length > MAX_CROSSINGS) throw Error('EEZ retry exceeds the crossing limit');
-        calls.push(...replay.map((call, i) => ({ ...call, replayOf: call.replayOf ?? probe.retry + i,
-          parent: i ? call.parent + offset : focus, rollback: i ? call.rollback : rollback })));
+        calls.push(...replay.map((call, i) => {
+          let replayOf: number | undefined = call.replayOf ?? probe.retry + i;
+          // An Ethereum retry only reuses the fork quote. Each delivery to
+          // Aztec still has its own row, including remapped inner AVM retries.
+          if (onEthereum) replayOf = call.replayOf === undefined ? undefined : call.replayOf + offset;
+          return { ...call, replayOf, parent: i ? call.parent + offset : focus, rollback: i ? call.rollback : rollback };
+        }));
         continue;
       }
       if (calls.length === MAX_CROSSINGS) throw Error(`EEZ call tree exceeds ${MAX_CROSSINGS} crossings`);
