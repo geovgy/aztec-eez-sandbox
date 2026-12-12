@@ -365,7 +365,7 @@ The Node module loader installs the integration hooks in memory for Aztec 6.0.0.
 
 ## Verification and trust model
 
-The GitHub Actions workflow runs the demos, failure tests, network reuse and shutdown checks, and EEZ reference scenarios on native Linux, Apple Silicon macOS, and Intel macOS. [CI workflow](.github/workflows/local-demo.yml)
+The GitHub Actions workflow runs the demos, failure tests, network reuse and shutdown checks, and EEZ reference scenarios on Linux and Apple Silicon macOS. [CI workflow](.github/workflows/local-demo.yml)
 
 The end-to-end suite reads both applications independently. It checks both call directions, both late caller reverts, an independently changed target that invalidates a quote, a rejected native checkpoint after an Ethereum write, and receipt recovery by a fresh composer process. It also checks that retrying an operation ID produces exactly one settlement.
 
