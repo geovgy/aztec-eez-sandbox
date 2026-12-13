@@ -1,0 +1,72 @@
+# EEZ sandbox parity plan
+
+The v16 sandbox supports public, zero-value nested calls between Ethereum and Aztec. Its tests cover both origins, cross-chain revert data, forced rollback, and static retries after caught reverts. It runs one Aztec rollup and uses a local ECDSA attester, Aztec’s development verifier, and an Anvil bundle builder. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
+
+The sandbox pins EEZ at `9a1f815`. Upstream `main` was at `f1535a3` when this plan was written. Use an explicit reference revision for conformance tests. Review the newer reference’s entry-level ETH balance checks before adding value-bearing calls, since those checks define which funds an entry can spend. [Sandbox EEZ pin](https://github.com/eez-association/eez-core-protocol/commit/9a1f815336c20d28e5ec5cecbf195c41fbd5ab0f) · [Upstream main](https://github.com/eez-association/eez-core-protocol/commit/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581)
+
+## 1. Native ETH forwarding
+
+### Proposed Aztec design
+
+Mana meters Aztec execution and data availability. Fee Juice is the non-transferable balance that pays those fees. EEZ call value is a separate asset transfer measured in wei. Aztec v6 has no `msg.value` in its public call context, so an authenticated EEZ adapter would pass the amount to the receiving Noir application. [Aztec fees](https://docs.aztec.network/developers/docs/foundational-topics/fees) · [Aztec v6 public call context](https://docs.aztec.network/aztec-nr-api/v6.0.0/noir_aztec/context/struct.publiccontext)
+
+Start with a shared public balance ledger on Aztec. Each credited wei represents a claim on native ETH backed by the Ethereum EEZ settlement layer’s balance for the Aztec rollup. Authorized EEZ calls credit and debit the ledger as part of their existing call frames. Ethereum destinations receive native ETH as `msg.value`. Noir destinations receive a balance credit and an explicit amount from the router. Applications can spend the credited value in a nested call before the original call returns. Network fees follow each chain’s fee rules. [EEZ Ether accounting and L2 funding](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CORE_PROTOCOL_SPEC.md#h2-ether-accounting-l1)
+
+### Implementation steps
+
+1. **Extend call discovery and identity.** Capture the value actually sent to an Ethereum proxy. Carry a wei amount on each discovered crossing. If the outer Ethereum application is payable, include its own value in the signed transaction. Bind cross-chain values into the EEZ lookup key, signed intent, and settlement trace checks. Preserve full EVM value encoding and reject amounts outside the supported range before conversion. Static calls require zero value. [Discovery code](../src/discovery.ts) · [Call tree and batch builder](../contracts/LocalBatchBuilder.sol) · [EEZ call identity](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CORE_PROTOCOL_SPEC.md#c-action-hash-computation)
+2. **Deliver Ethereum-to-Aztec value.** Use the payable Ethereum proxy and account for the accepted ETH in the rollup balance. During the corresponding Aztec execution, credit the destination’s public balance before dispatch. Pass the wei amount through the authenticated inbound adapter so the application can use it and observe it during callbacks. [Aztec router](../custom-router/src/main.nr)
+3. **Deliver Aztec-to-Ethereum value.** Add a value-bearing method to the Noir proxy. Debit the authenticated Aztec application that makes the call, then deliver the amount through EEZ to the Solidity target. Keep the original wallet as the transaction signer and fee payer for wallet-originated calls. [Noir proxy](../ethereum-proxy/src/main.nr)
+4. **Settle and reconcile both balances.** Calculate each rollup’s `etherDelta` from transfers that survive execution. Check that committed Aztec claims are backed by ETH attributed to that rollup. Track any separate protocol inventory or surplus explicitly. Bind the backing and balance transition to the same settlement as the call result. Apply debits and credits inside the existing rollback frames, including forced rollback spans. [Bundle posting](../contracts/LocalBundlePoster.sol) · [Aztec publisher](../src/publisher.ts) · [EEZ Ether accounting](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/EXECUTION_ENTRY_SPEC.md#ether-bridging-etherdelta)
+
+The first implementation can start the ledger at zero and create balances through successful inbound calls. Decide whether applications also need ordinary on-Aztec transfers through a public token interface. Native ETH balances and a VM-level payable call interface would require Aztec protocol changes.
+
+### Acceptance tests
+
+- Send ETH to a Noir application through the Ethereum proxy. Check the application’s balance, observed call value, and the rollup’s Ethereum reserve.
+- Spend the credited balance in a nested call back to Ethereum. Check the payable Solidity recipient’s `msg.value` and the net balance changes on both chains.
+- Start from Aztec with a funded ETH balance. Confirm that the calling application’s balance pays the forwarded value and that the transaction fee still uses Fee Juice.
+- Cover a destination revert, a caught enclosing revert after successful value delivery, and a rejected settlement. Check that balance changes follow the call’s rollback boundary on both chains.
+- Check insufficient balance, identical calldata with different values, rejection of nonzero value in a static entry, and repeated submission of a settled operation. Assert the balances and receipts in addition to the return data.
+
+## 2. Gas-aware execution
+
+The sandbox’s Ethereum deliveries use a zero per-call gas cap. The reference supports nonzero delivery caps and an optional observed-gas mode for L2 outgoing call identity. Aztec meters execution and data availability separately. [Sandbox call builder](../contracts/LocalBatchBuilder.sol) · [EEZ gas and call identity](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CORE_PROTOCOL_SPEC.md#c-action-hash-computation)
+
+1. Carry the Ethereum delivery cap through simulation, assembly, and trace verification. Match the reference’s distinction between delivery gas and lookup-key gas, including zero-gas lookup modes.
+2. Define how the AVM adapter expresses a destination budget in its native gas dimensions. Decide whether to expose an observed-gas identity mode for Aztec and specify the sampling point before using it as part of a key.
+3. Reproduce gas-shortage behavior for mutable calls and static candidate scans. Budget for rejected candidate callbacks as well as the selected candidate.
+
+Verify zero and nonzero caps, shortages, and a static lookup whose candidate scan runs out of budget before the matching quote. Include the reference’s limits on gas-sensitive outcomes with identical lookup evidence. [Reference call-pattern limits](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CALL_PATTERN_LIMITS.md)
+
+## 3. Multiple rollups and batch lifecycle
+
+The local composer registers one rollup and coordinates settlement around a single Aztec checkpoint. Upstream supports joint root transitions and separate destination queues. [Sandbox deployment](../src/deploy.ts) · [EEZ queues and routing](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/MULTI_PROVER_SPEC.md#per-rollup-queue-model)
+
+1. Replace the fixed rollup ID with per-rollup configuration for RPCs, address mappings, proxies, and roots. Keep Ethereum routing explicit.
+2. Discover shared call trees on two local rollups attached to the same L1. Assemble joint root updates and coordinate their publication so a rejected result aborts the composed operation.
+3. Exercise the general batch lifecycle, including immediate L2 transactions, the meta hook, deferred `executeL2Txs`, same-block queue replacement, and L2 table loading and consumption. Expose these as batch capabilities alongside the atomic `compose` path.
+
+Verify direct L2-to-L2 calls, nested calls through Ethereum, stale roots on either rollup, and partial queue consumption and replacement. Include mismatched results and confirm that neither rollup keeps the composed changes. [Execution entry lifecycle](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CORE_PROTOCOL_SPEC.md#g-execution-entry-lifecycle)
+
+## 4. Multiple proof systems and proof-backed settlement
+
+The sandbox currently configures one ECDSA attester and submits a mock Aztec epoch proof. Upstream lets each rollup choose its verifier set, verification keys, and threshold. [Sandbox publisher](../src/publisher.ts) · [EEZ multi-prover specification](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/MULTI_PROVER_SPEC.md#multi-prover-model)
+
+1. Build batches with multiple proof systems and per-rollup verifier subsets. Compute the public inputs for each system, including the relevant rollup keys and commitments.
+2. Check threshold failures, wrong keys, missing proofs, and atomic rejection if any proof fails. Separate test verifiers can exercise this batch behavior on localhost.
+3. For proof-backed deployment, integrate real Aztec proofs and a cooperating builder or sequencer that can provide the required bundle inclusion. Check whether proof timing fits the target settlement flow. Establish verification domains and how the system handles rejected or interrupted publication.
+
+The local multi-prover milestone is an end-to-end batch with independently configured verifiers. The deployment milestone is the same flow with real proof verification and the intended builder guarantees. [EEZ integration boundaries](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/INTEGRATION_BOUNDARIES.md)
+
+## 5. Capacity and conformance
+
+The sandbox allows up to 16 crossings. Each crossing allows up to 256 bytes of arguments after the selector and up to 256 bytes of return data. The JSON list also caps the number of outer calls at five. The integration should choose bounds it can execute and verify within the available AVM, EVM, and proof budgets. [Sandbox wire format](../README.md#cross-chain-static-reads) · [JSON request limits](../src/compose-file.ts)
+
+1. Map upstream scenarios to Aztec and Ethereum sandbox tests. Prioritize mixed static and mutable calls, nested rollback groups, value callbacks, and gas-budget boundaries. The current `make eez-reference` target runs two upstream counter scenarios directly on the reference infrastructure. [Reference runner](../scripts/reference.sh) · [Upstream scenarios](https://github.com/eez-association/eez-core-protocol/tree/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/script/e2e/scenarios)
+2. Compare caller identity, call order, amounts, return or revert bytes, and final roots and balances on both sides. Record whether a case passes, needs implementation, or falls under a documented upstream limit. Some identical mutable retries and static results with indistinguishable callback evidence fall under those limits. [Reference call-pattern limits](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CALL_PATTERN_LIMITS.md)
+3. Expand the call table and cross-chain byte buffers where the target scenarios need more capacity. Add boundary tests for accepted sizes and for early rejection of work outside the chosen budgets.
+
+## Suggested implementation order
+
+First, pin the conformance target and land value forwarding on the existing Ethereum/Aztec pair. Add gas-cap handling and expand the scenario matrix on that pair. Then add a second rollup, generalize posting and queue handling, and exercise multi-prover batches. Treat real proving and the production settlement path as a deployment milestone with its own tests.

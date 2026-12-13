@@ -5,8 +5,10 @@ usage() {
   cat <<'HELP'
 Usage:
   ./eez register REMOTE_ADDRESS
-  ./eez compose [--chain ethereum|aztec] [--id ID] TARGET 'fn(types)' [ARGS...]
-  ./eez compose [--chain ethereum|aztec] [--id ID] TARGET 0xCALLDATA
+  ./eez compose [--chain ethereum|aztec] [--sender ADDRESS] [--id ID] TARGET 'fn(types)' [ARGS...]
+  ./eez compose [--chain ethereum|aztec] [--sender ADDRESS] [--id ID] TARGET 0xCALLDATA
+  ./eez compose --file REQUEST.json [--sender ADDRESS]
+  ./eez simulate --file REQUEST.json [--sender ADDRESS]
 
 Register a remote contract once to get its proxy on the calling chain.
 Compose takes the application's outer call and discovers its proxy calls in order.
@@ -16,8 +18,14 @@ Without --chain, a 20-byte address or a name starts on Ethereum and a 32-byte ad
   ./eez compose --chain aztec books 'buy_on_ethereum(Field)' 400
 For a multicall, pass the outer contract's multicall method and arguments once.
 The receipt lists the discovered proxy results in execution order.
+A request file accepts origin, to, data and optional chain and id for one call.
+For a batch, use origin, calls (each with chain, to and data), and optional id.
+Use native addresses and register remote targets before composing.
+Choose a sandbox wallet with --sender or a top-level sender field in the file.
+Sender selection never changes the sequencer's L1 publisher.
 
-Compatibility commands for explicit routes:
+Commands for explicit routes:
+  ./eez call REQUEST.json
   ./eez register NAME NOIR_ADDRESS EVM_ADDRESS
   ./eez to-ethereum [--id ID] [--static] [--extra HEX] NAME 'fn(types)' [ARGS...]
   ./eez to-aztec [--id ID] [--static] NAME 'fn(types)' [ARGS...] --callback 'fn(types)' [ARGS...]
@@ -34,10 +42,18 @@ case "${1:-}" in
     if [[ $# == 2 ]]; then set -- register-proxy "$2"
     elif [[ $# != 4 ]]; then usage >&2; exit 2
     fi ;;
-  compose|to-ethereum|to-aztec) if [[ $# -lt 3 ]]; then usage >&2; exit 2; fi ;;
+  compose)
+    if [[ $# -lt 3 && "${2:-}" != --file=?* ]]; then usage >&2; exit 2; fi ;;
+  simulate)
+    if [[ $# -lt 2 || ( $# == 2 && "$2" == --file ) ]]; then usage >&2; exit 2; fi ;;
+  call)
+    if [[ $# != 2 || -z "$2" ]]; then usage >&2; exit 2; fi
+    if [[ "$2" != /* ]]; then set -- call "$PWD/$2"; fi ;;
+  to-ethereum|to-aztec) if [[ $# -lt 3 ]]; then usage >&2; exit 2; fi ;;
   *) usage >&2; exit 2 ;;
 esac
 
+export EEZ_CLI_CWD="$PWD"
 cd "$(dirname "$0")"
 run_dir=${EEZ_RUN_DIR:-"$PWD/.state"}
 active=${EEZ_STATE:-"$run_dir/active"}

@@ -1,13 +1,27 @@
-import { type ContractFunctionArgs, type Hex, createPublicClient, createWalletClient, encodeFunctionData, http, padHex } from 'viem';
+import { type Address, type ContractFunctionArgs, type Hex, createPublicClient, createWalletClient, encodeFunctionData, http, padHex } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 import { read, artifact } from './state.ts';
+import type { BatchLeg } from './custom.ts';
+import type { TreeCall } from './call-tree.ts';
 
 export const multicall = '0xcA11bde05977b3631167028862bE2a173976CA11';
 const mnemonic = 'test test test test test test test test test test test junk';
 export const deployer = mnemonicToAccount(mnemonic);
 export const signer = mnemonicToAccount(mnemonic, { addressIndex: 4 });
-export const user = mnemonicToAccount(mnemonic, { addressIndex: 3 });
+export const user = deployer;
+// setupLocalNetwork starts Anvil with its 20 funded development accounts.
+let sandboxAccounts: ReturnType<typeof mnemonicToAccount>[] | undefined;
+export function ethereumAccounts() {
+  return sandboxAccounts ??= Array.from({ length: 20 }, (_, addressIndex) => mnemonicToAccount(mnemonic, { addressIndex }));
+}
+
+export function ethereumAccount(sender: string = user.address) {
+  if (user.address.toLowerCase() === sender.toLowerCase()) return user;
+  const account = ethereumAccounts().find(account => account.address.toLowerCase() === sender.toLowerCase());
+  if (!account) throw Error('sender must be a funded Ethereum wallet known to this sandbox');
+  return account;
+}
 export const nativeABI = [
   {
     type: 'function',
@@ -43,17 +57,28 @@ export function evmWallet() {
   });
 }
 export const settlementABI = () => artifact('LocalComposer').abi;
+export const bundleABI = () => artifact('LocalBundlePoster').abi;
 
 type BatchArgs = ContractFunctionArgs<ReturnType<typeof settlementABI>, 'view', 'batchProofDigest'>;
 
-export async function signedBatchCalldata(op: BatchArgs[0], calls: BatchArgs[1], userSignature: Hex, outer?: Hex) {
+export async function signedBundleCalldata(op: BatchArgs[0], calls: readonly TreeCall[], sender: Hex, target: Hex, outerData: Hex) {
+  const contract = { address: read('deployment').bundlePoster, abi: bundleABI() } as const;
+  const args = [op, padHex(sender, { size: 32 }), padHex(target, { size: 32 }), outerData,
+    calls.map(call => ({ ...call, parent: BigInt(call.parent) }))] as const;
+  const digest = await ethereum().readContract({ ...contract, functionName: 'composedBundleDigest', args });
+  const proof = await signer.sign({ hash: digest });
+  return encodeFunctionData({ abi: contract.abi, functionName: 'postComposedBundle', args: [...args, proof] });
+}
+
+export async function signedBatchCalldata(op: BatchArgs[0], calls: readonly BatchLeg[], userSignature: Hex, outer?: Hex) {
   const contract = { address: read('deployment').settlement, abi: settlementABI() } as const;
   const rpc = ethereum();
+  const legs = calls.map(({ route, isStatic }) => ({ route, isStatic }));
   const digest = outer
-    ? await rpc.readContract({ ...contract, functionName: 'composedProofDigest', args: [op, padHex(outer, { size: 32 }), calls] })
-    : await rpc.readContract({ ...contract, functionName: 'batchProofDigest', args: [op, calls] });
+    ? await rpc.readContract({ ...contract, functionName: 'composedProofDigest', args: [op, padHex(outer, { size: 32 }), legs] })
+    : await rpc.readContract({ ...contract, functionName: 'batchProofDigest', args: [op, legs] });
   const proof = await signer.sign({ hash: digest });
   return outer
-    ? encodeFunctionData({ abi: contract.abi, functionName: 'settleComposed', args: [op, padHex(outer, { size: 32 }), calls, proof, userSignature] })
-    : encodeFunctionData({ abi: contract.abi, functionName: 'settleBatch', args: [op, calls, proof, userSignature] });
+    ? encodeFunctionData({ abi: contract.abi, functionName: 'settleComposed', args: [op, padHex(outer, { size: 32 }), legs, proof, userSignature] })
+    : encodeFunctionData({ abi: contract.abi, functionName: 'settleBatch', args: [op, legs, proof, userSignature] });
 }

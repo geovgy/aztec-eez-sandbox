@@ -10,13 +10,8 @@ interface IPriceBook {
 
 /// Independently deployed application for the local custom-contract example.
 contract PriceBook is IPriceBook, Multicall {
-    address public immutable composer;
     address private immutable deployer = msg.sender;
     IPriceBook public remoteBook;
-
-    constructor(address localComposer) {
-        composer = localComposer;
-    }
 
     uint256 public lastPrice;
     address public lastCaller;
@@ -38,12 +33,10 @@ contract PriceBook is IPriceBook, Multicall {
     }
 
     function readRemote() external {
-        require(msg.sender == composer, "composer only");
         lastPrice = lastRemotePrice();
     }
 
     function readBuyRead(uint256 quantity, uint256 expectedBefore) external {
-        require(msg.sender == composer, "composer only");
         require(remoteBook.lastPrice() == expectedBefore, "wrong initial read");
         uint256 total = remoteBook.price(quantity);
         require(remoteBook.lastPrice() == total, "wrong read after write");
@@ -51,13 +44,11 @@ contract PriceBook is IPriceBook, Multicall {
     }
 
     function buyFromLastPrice() external {
-        require(msg.sender == composer, "composer only");
         uint256 quantity = remoteBook.lastPrice() + 1;
         lastPrice = remoteBook.price(quantity);
     }
 
     function buy(uint256 quantity, uint256 ceiling) external {
-        require(msg.sender == composer, "composer only");
         uint256 total = remoteBook.price(quantity);
         require(total <= ceiling, "above ceiling");
         lastPrice = total;

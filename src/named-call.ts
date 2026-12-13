@@ -3,7 +3,7 @@ import { getAddress, isAddress, type Hex } from 'viem';
 import { noirCalldata } from './aztec-discovery.ts';
 import type { AztecSession } from './aztec.ts';
 import { operationId, registerPair, type BatchRequest, type CustomRequest } from './custom.ts';
-import { hexBytes, noirAddress } from './custom-codec.ts';
+import { hexBytes, noirAddress, senderAddress } from './custom-codec.ts';
 import { has, read, save } from './state.ts';
 
 function pairKey(name: string) {
@@ -68,6 +68,7 @@ export function callFromArgs(direction: CustomRequest['direction'], args: string
 export async function outerFromArgs(args: string[]) {
   let chain: 'ethereum' | 'aztec' | undefined;
   let id: Hex | undefined;
+  let sender: Hex | undefined;
   let index = 0;
   while (args[index]?.startsWith('--')) {
     const token = args[index++];
@@ -81,12 +82,15 @@ export async function outerFromArgs(args: string[]) {
     } else if (flag === '--id') {
       if (id) throw Error('Use --id only once');
       id = operationId(hexBytes(value, 'id'));
+    } else if (flag === '--sender') {
+      if (sender || !value) throw Error('Use --sender ADDRESS once');
+      sender = senderAddress(value);
     } else {
       throw Error('Unknown compose option: ' + flag);
     }
   }
   const [target, signature, ...values] = args.slice(index);
-  if (!target || !signature) throw Error("Usage: ./eez compose [--chain ethereum|aztec] [--id ID] TARGET 'fn(types)' [ARGS...]");
+  if (!target || !signature) throw Error("Usage: ./eez compose [--chain ethereum|aztec] [--sender ADDRESS] [--id ID] TARGET 'fn(types)' [ARGS...]");
   const addressChain = /^0x[0-9a-f]{64}$/i.test(target) ? 'aztec' : isAddress(target) ? 'ethereum' : undefined;
   if (chain && addressChain && chain !== addressChain) {
     throw Error(`TARGET is an ${addressChain} address, but --chain selects ${chain}`);
@@ -98,9 +102,9 @@ export async function outerFromArgs(args: string[]) {
   const to = origin === 'aztec' ? noirAddress(named?.noirApp ?? target) : getAddress(named?.evmApp ?? target);
   if (signature.startsWith('0x')) {
     if (values.length) throw Error('Encoded outer calldata takes no additional arguments');
-    return { to, data: hexBytes(signature, 'outer calldata'), id };
+    return { to, data: hexBytes(signature, 'outer calldata'), id, sender };
   }
   const data = origin === 'aztec' ? await noirCalldata(signature, values)
     : calldata(signature, values.map(value => value === '@proxy' && named ? named.proxy : value));
-  return { to, data, id };
+  return { to, data, id, sender };
 }
