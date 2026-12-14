@@ -2,9 +2,38 @@
 
 The v16 sandbox supports public, zero-value nested calls between Ethereum and Aztec. Its tests cover both origins, cross-chain revert data, forced rollback, and static retries after caught reverts. It runs one Aztec rollup and uses a local ECDSA attester, Aztec’s development verifier, and an Anvil bundle builder. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
 
-The sandbox pins EEZ at `9a1f815`. Upstream `main` was at `f1535a3` when this plan was written. Use an explicit reference revision for conformance tests. Review the newer reference’s entry-level ETH balance checks before adding value-bearing calls, since those checks define which funds an entry can spend. [Sandbox EEZ pin](https://github.com/eez-association/eez-core-protocol/commit/9a1f815336c20d28e5ec5cecbf195c41fbd5ab0f) · [Upstream main](https://github.com/eez-association/eez-core-protocol/commit/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581)
+## Conformance baseline
+
+Use the same [EEZ revision `f1535a3`](https://github.com/eez-association/eez-core-protocol/commit/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581) for the sandbox and the reference. When upgrading, update the submodule and [Foundry lock](../foundry.lock) together. Restart any older sandbox with `make network-down` before testing so you deploy the new registry.
+
+Run `make eez-reference` for 27 upstream unit tests and 15 [upstream scenarios](../lib/eez-core-protocol/script/e2e/scenarios) on two Anvil chains. The [runner](../scripts/reference.sh) checks the revision and requires all 4 L1 expressiveness tests, 7 L2 expressiveness tests, 16 pooled ETH tests and every selected scenario to pass. A missing or renamed suite, a changed test count or a skipped test fails the run. Review those counts when updating the pin.
+
+Run `make counter-demo test-e2e test-call-tree test-routes` for the Ethereum/Aztec side, then `make network-down`. The two suites check their own fixtures. A reference pass alone says nothing about Aztec support.
+
+| Reference scenario | Sandbox coverage | What to compare |
+|---|---|---|
+| `counter`, `counterL2` | [Counter demo](../src/demo.ts) and [settlement tests](../src/e2e.ts) | Each destination increments once. The caller stores the returned value. Compare changes from the starting counters. |
+| `nestedCounter`, `nestedCounterL2` | [Call tree](../tests/call-tree/test.ts): `step`, `start` | Both origins make callbacks and use the result. The sandbox exercises five crossings rather than the reference round trip. |
+| `staticReadWrite`, `staticReadWriteL2` | [Route tests](../examples/custom/test-routes.ts): read/write/read batches | A repeated getter sees the new value after one write. The sandbox uses prices instead of counters. |
+| `catchRemoteRevertAfterCallback`, `catchRemoteRevertAfterCallbackL2` | [Call tree](../tests/call-tree/test.ts): `catchFailure`, `start_catch` | Check exact fixture-specific revert bytes and discarded callback writes. The Aztec caller also commits a later call. |
+| `localCounterRevertAndRetry` | [Call tree](../tests/call-tree/test.ts) with `forceIdenticalRetry` | Both attempts return the same value. Only the retry increments the destination counter, from 0 to 1 upstream and from 12 to 13 in the sandbox. See the settlement checks below. |
+| `staticReadThenRollbackWriteL2` | [Call tree](../tests/call-tree/test.ts) with [`static_read_then_rollback_write`](../tests/call-tree/noir/src/main.nr) | Direct Ethereum calls `readChain(0)`, `bump(5)`, `readChain(0)` return 0, 5, 0 without callbacks. Only the write rolls back. Both counters finish at zero. The sandbox checks the mined `CallsReverted(0, 1, 1)` event. |
+| `rollbackGroupWithStaticReadThenWriteL2` | Fixture gap | [`start_force_rollback`](../tests/call-tree/noir/src/main.nr) groups two writes. Add a group starting with a read, then a write. Only the follow-up increment should persist. |
+| `nestedRollbackGroupsRestoreStateBeforeContinuationL2` | Fixture gap | Check the intermediate value 1 after inner rollback, 0 after outer rollback, then 17 after retry and continuation. A single rollback span cannot establish this. |
+| `nestedBothValues`, `nestedBothValuesL2` | Missing ETH forwarding (§1) | Send 10 wei each way with zero net delta. Ethereum-origin execution receives funds first. The reverse fixture requires prior backing. |
+| `gas-burn-multi` | Missing gas workload (§2) | Two 14M-gas burns return 1 then 2. The reference uses a raised local block limit and zero delivery cap. Test nonzero caps separately. |
+
+For `localCounterRevertAndRetry`, the upstream Forge script checks queue cursor 1 during simulation. The shared verifier checks the committed root and the posted ETH delta of zero. The sandbox reads the registry at the mined settlement block and checks that the queue length and cursor both equal 1, the root matches the new Aztec archive and the rollup ETH balance is zero.
+
+The sandbox also runs `retry_static_after_remote_write` with and without an earlier committed write. Those reads use callbacks into Aztec to check a changing rate inside the reverted frame.
+
+[EEZExpressiveness](../lib/eez-core-protocol/test/EEZExpressiveness.t.sol) includes a positive control for `staticRateRetry` and `static_rate_retry` in which a callback distinguishes two quotes after a local write. It also tests three [upstream limits](../lib/eez-core-protocol/docs/CALL_PATTERN_LIMITS.md). An identical mutable retry at the same lookup position cannot select a different outcome after a local write. Gas-dependent static answers can have indistinguishable callback evidence. Trying earlier static candidates can exhaust a budget that would fit the matching candidate alone. Passing these tests confirms the limits.
+
+**Open upstream case.** The parent-revert tests reproduce a top-level retry that reuses an old row and fails its callback hash check. Upstream separately describes a [successful nested mutable retry](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CALL_PATTERN_LIMITS.md#L87-L96) that could reuse a stale answer after parent rollback and a local write at the same lookup position, even when the outer hash matches. The [characterization tests](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CALL_PATTERN_LIMITS.md#L340-L345) and sandbox fixtures do not reproduce this case. Production proof acceptance and live settlement remain unverified.
 
 ## 1. Native ETH forwarding
+
+At `f1535a3`, an entry can spend the participating rollups' opening balances plus ETH received during that entry. The registry subtracts value before dispatch and restores it on failure. Other rollups' balances and unassigned surplus cannot fund a call, even if the final net delta would be zero. Use the [registry implementation](../lib/eez-core-protocol/src/EEZ.sol) and [pooled ETH tests](../lib/eez-core-protocol/test/EEZPooledEther.t.sol) in `make eez-reference` for these rules. The older net-flow pseudocode in the linked specs omits the pre-dispatch check.
 
 ### Proposed Aztec design
 
@@ -63,10 +92,10 @@ The local multi-prover milestone is an end-to-end batch with independently confi
 
 The sandbox allows up to 16 crossings. Each crossing allows up to 256 bytes of arguments after the selector and up to 256 bytes of return data. The JSON list also caps the number of outer calls at five. The integration should choose bounds it can execute and verify within the available AVM, EVM, and proof budgets. [Sandbox wire format](../README.md#cross-chain-static-reads) · [JSON request limits](../src/compose-file.ts)
 
-1. Map upstream scenarios to Aztec and Ethereum sandbox tests. Prioritize mixed static and mutable calls, nested rollback groups, value callbacks, and gas-budget boundaries. The current `make eez-reference` target runs two upstream counter scenarios directly on the reference infrastructure. [Reference runner](../scripts/reference.sh) · [Upstream scenarios](https://github.com/eez-association/eez-core-protocol/tree/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/script/e2e/scenarios)
-2. Compare caller identity, call order, amounts, return or revert bytes, and final roots and balances on both sides. Record whether a case passes, needs implementation, or falls under a documented upstream limit. Some identical mutable retries and static results with indistinguishable callback evidence fall under those limits. [Reference call-pattern limits](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CALL_PATTERN_LIMITS.md)
+1. Close the [baseline](#conformance-baseline) fixture gaps, starting with mixed and nested rollback groups. Add value callbacks and gas-budget boundaries as those features land.
+2. Automate comparison of caller roles, call order, amounts, return or revert bytes, and balance changes for equivalent fixtures. Compare root transitions against each chain's own state commitments rather than comparing EVM roots to Aztec archives.
 3. Expand the call table and cross-chain byte buffers where the target scenarios need more capacity. Add boundary tests for accepted sizes and for early rejection of work outside the chosen budgets.
 
 ## Suggested implementation order
 
-First, pin the conformance target and land value forwarding on the existing Ethereum/Aztec pair. Add gas-cap handling and expand the scenario matrix on that pair. Then add a second rollup, generalize posting and queue handling, and exercise multi-prover batches. Treat real proving and the production settlement path as a deployment milestone with its own tests.
+Start with value forwarding on the existing Ethereum/Aztec pair. Add gas-cap handling and expand the scenario matrix on that pair. Then add a second rollup, generalize posting and queue handling, and exercise multi-prover batches. Treat real proving and the production settlement path as a deployment milestone with its own tests.

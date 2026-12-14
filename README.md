@@ -62,7 +62,7 @@ Run `make` or `make help` for the built-in command summary.
 | `make test-e2e` | Test settlement, rollback, replay, and recovery. Expected reverts print `PASS`. |
 | `make test-call-tree` | Test nested public calls in both directions, including read-only trees and rollback. |
 | `make test-routes` | Check discovery and explicit routes, including rollback and receipt recovery. Generate the compatibility fixtures. |
-| `make eez-reference` | Run the upstream EVM-only `counter` and `counterL2` scenarios. |
+| `make eez-reference` | Run the pinned EEZ accounting and call-pattern tests plus 15 EVM-only scenarios. [Compare with the sandbox tests](docs/eez-parity-plan.md#conformance-baseline). |
 
 ## Demos
 
@@ -373,6 +373,6 @@ The local operator controls sequencing and the ECDSA attester. Aztec’s develop
 
 ## Sources
 
-- The reference contracts and both counter scenarios come from the EEZ demo’s pinned revision. [EEZ counter walkthrough](https://build.eez.io/dapp-developers/qs0-one-call-two-rollups.html) · [Reference run and core protocol pin](https://github.com/eez-association/eez-demos/blob/42f6baaf394768c24fd4118461f77ad38b9f078e/docs/quickstart-runs.md)
+- The sandbox and reference tests use [EEZ core protocol `f1535a3`](https://github.com/eez-association/eez-core-protocol/commit/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581). [EEZ counter walkthrough](https://build.eez.io/dapp-developers/qs0-one-call-two-rollups.html) · [Conformance baseline and remaining work](docs/eez-parity-plan.md#conformance-baseline)
 - EEZ defines the verification, entry consumption, protected L2 dispatch, and proof obligations. [Chain integration guide](https://docs.eez.io/integrate-a-chain)
 - Aztec provides the local network, Foundry toolchain, and automine checkpoint path. [Local network guide](https://docs.aztec.network/developers/getting_started_on_local_network) · [Pinned automine sequencer](https://github.com/aztec-labs-eng/aztec-node/blob/1b6de149f4fe1cde3c5fb876d3822289f490cd2a/yarn-project/sequencer-client/src/sequencer/automine/automine_sequencer.ts)

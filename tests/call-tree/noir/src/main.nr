@@ -192,6 +192,39 @@ pub contract TreeCounter {
         avm::revert([789]);
     }
 
+    #[internal("public")]
+    fn read_ethereum_total() -> Field {
+        let mut args = [0; 17];
+        args[0] = 32;
+        let response = self.call(EthereumProxy::at(self.storage.proxy.read()).static_call_ethereum(0x48543e5e, args));
+        assert((response[0] == 32) & (response[1] == 0), "invalid readChain result");
+        response[2]
+    }
+
+    #[external("public")]
+    fn static_read_then_rollback_write() {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        assert(self.internal.read_ethereum_total() == 0, "wrong initial Ethereum total");
+        let method = comptime { FunctionSelector::from_signature("rollback_bump()") };
+        avm::call(4294967295, 4294967295, self.address, [method.to_field()]);
+        let success = avm::success_copy();
+        let data = avm::returndata_copy(0, avm::returndata_size());
+        assert(!success & (data.len() == 1), "expected write group revert");
+        assert(data[0] == 0xa3745cf6, "expected GroupUndone()");
+        assert(self.internal.read_ethereum_total() == 0, "Ethereum bump survived rollback");
+    }
+
+    #[external("public")]
+    fn rollback_bump() {
+        assert(self.msg_sender() == self.address, "only fixture");
+        let mut args = [0; 17];
+        args[0] = 32;
+        args[2] = 5;
+        let result = self.call(EthereumProxy::at(self.storage.proxy.read()).call_ethereum(0xb20eb4c4, args));
+        assert((result[0] == 32) & (result[1] == 0) & (result[2] == 5), "wrong Ethereum bump result");
+        avm::revert([0xa3745cf6]);
+    }
+
     #[external("public")]
     fn retry_static_after_remote_write(keep_write: bool) {
         assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");

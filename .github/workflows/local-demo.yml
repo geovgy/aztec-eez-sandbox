@@ -86,7 +86,7 @@ jobs:
         if: always()
         run: |
           if [[ -f .state/active/pid ]]; then make network-down; fi
-      - name: Run upstream EEZ counter scenarios
+      - name: Run pinned EEZ conformance baseline
         run: |
           make eez-reference
           git diff --exit-code --ignore-submodules=none

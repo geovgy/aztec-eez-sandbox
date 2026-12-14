@@ -33,7 +33,7 @@ help:
 	  'make test-e2e' 'Run the sandbox end-to-end tests' \
 	  'make test-call-tree' 'Verify nested EEZ calls from both chains' \
 	  'make test-routes' 'Test discovery, explicit routes and receipt recovery' \
-	  'make eez-reference' 'Run the upstream EEZ scenarios'
+	  'make eez-reference' 'Run the pinned EEZ reference tests and scenarios'
 
 bootstrap:
 	bash scripts/bootstrap.sh

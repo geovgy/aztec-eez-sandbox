@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { encodeErrorResult, encodeFunctionData, parseAbi, parseEventLogs } from 'viem';
+import { encodeErrorResult, encodeFunctionData, parseEventLogs, toHex, type Hex } from 'viem';
 import { aztec, checkpointWait } from '../../src/aztec.ts';
 import { composeAztec, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
@@ -40,8 +40,34 @@ try {
   const ethRead = (hops: number) => ({
     to: eth.address, data: encodeFunctionData({ abi, functionName: 'peek', args: [hops] }),
   });
+  const l2Call = (sig: string, args: string[]) => noirCalldata(sig, args).then(data =>
+    composeAztec(az, app.address.toString(), data, undefined, az.alternate.toString()));
+  const rollbackSpans = async (hash: Hex) => {
+    const receipt = await rpc.getTransactionReceipt({ hash });
+    const registry = read('deployment').registry.toLowerCase();
+    const spans = parseEventLogs({
+      abi: artifact('EEZ').abi, eventName: 'CallsReverted',
+      logs: receipt.logs.filter(log => log.address.toLowerCase() === registry),
+    });
+    return spans.map(({ args }) => [args.entryIndex, args.startL2ToL1Call, args.nCalls]);
+  };
   const max = (1n << 64n) - 1n;
   assert.deepEqual(await values(), [0n, 0n]);
+  const direct = await l2Call('static_read_then_rollback_write()', []);
+  assert.equal(direct.status, 'settled');
+  assert.ok(direct.aztecTx);
+  assert.deepEqual(direct.results, [0n, 5n, 0n].map(value => toHex(value, { size: 32 })));
+  const directTree = read('intent-' + direct.id).tree as TreeCall[];
+  const directRead = encodeFunctionData({ abi, functionName: 'readChain', args: [0] });
+  const bump = encodeFunctionData({ abi, functionName: 'bump', args: [5n] });
+  assert.ok(directTree.every(call => call.parent === 0 && !call.fromEthereum && call.success &&
+    call.evmApp.toLowerCase() === eth.address.toLowerCase()));
+  assert.deepEqual(directTree.map(call => [call.data, call.isStatic, !!call.rollback]),
+    [[directRead, true, false], [bump, false, true], [directRead, true, false]]);
+  assert.deepEqual(await rollbackSpans(direct.ethereumTx), [[0n, 1n, 1n]]);
+  assert.deepEqual(await values(), [0n, 0n]);
+  console.log('PASS staticReadThenRollbackWriteL2 reads the Ethereum counter before and after rolling back only bump(5)');
+
   const l1 = await compose(az, step(max), undefined, sender.address);
   assert.equal(l1.status, 'settled');
   assert.equal(l1.applicationSender, sender.address.toLowerCase());
@@ -50,8 +76,6 @@ try {
   assert.deepEqual(await values(), [3n, 3n]);
   console.log('PASS five crossings from a direct Ethereum wallet');
 
-  const l2Call = (sig: string, args: string[]) => noirCalldata(sig, args).then(data =>
-    composeAztec(az, app.address.toString(), data, undefined, az.alternate.toString()));
   const l2 = await l2Call('start(u32,bool)', ['5', '0']);
   assert.equal(l2.status, 'settled');
   assert.equal(read('intent-' + l2.id).tree.length, 5);
@@ -227,12 +251,7 @@ try {
   assert.equal(forcedAztec.status, 'settled');
   assert.deepEqual(forcedAztec.results.map((result: string) => BigInt(result)), [25n, 13n, 12n]);
   assert.deepEqual(await values(), [12n, 12n]);
-  const forcedReceipt = await rpc.getTransactionReceipt({ hash: forcedAztec.ethereumTx });
-  const spans = parseEventLogs({
-    abi: parseAbi(['event CallsReverted(uint256 indexed entryIndex,uint256 first,uint256 count)']),
-    logs: forcedReceipt.logs.filter(log => log.address.toLowerCase() === read('deployment').registry.toLowerCase()),
-  });
-  assert.deepEqual(spans.map(log => [log.args.first, log.args.count]), [[0n, 2n]]);
+  assert.deepEqual(await rollbackSpans(forcedAztec.ethereumTx), [[0n, 0n, 2n]]);
   console.log('PASS an Aztec catch forces Ethereum span rollback, but retains the follow-up');
 
   const identical = await compose(az, {
@@ -241,6 +260,19 @@ try {
   assert.equal(identical.status, 'settled');
   assert.deepEqual(identical.results.map((result: string) => BigInt(result)), [13n, 13n]);
   assert.deepEqual(await values(), [12n, 13n]);
+  const retryRegistry = {
+    address: read('deployment').registry, abi: artifact('EEZ').abi,
+    blockNumber: BigInt(identical.ethereumBlock), args: [1n],
+  } as const;
+  const [cursor, length, [, root, etherBalance]] = await Promise.all([
+    rpc.readContract({ ...retryRegistry, functionName: 'entryQueueIndex' }),
+    rpc.readContract({ ...retryRegistry, functionName: 'queueLength' }),
+    rpc.readContract({ ...retryRegistry, functionName: 'rollups' }),
+  ]);
+  assert.equal(cursor, 1n);
+  assert.equal(length, 1n);
+  assert.equal(root, identical.archive);
+  assert.equal(etherBalance, 0n);
   console.log('PASS Ethereum retries the identical remote write with only one durable Aztec effect');
 
   const rethrown = await l2Call('start_catch_rethrow()', []);

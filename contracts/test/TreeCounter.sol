@@ -37,6 +37,17 @@ contract TreeCounter is ITreeCounter {
         return ticks + (hops == 0 ? 0 : ITreeCounter(peer).peek(hops - 1));
     }
 
+    function readChain(uint8 depth) external view returns (uint256) {
+        require(depth == 0, "expected direct read");
+        return ticks;
+    }
+
+    function bump(uint256 amount) external returns (uint256) {
+        require(msg.sender == peer, "unexpected Ethereum caller");
+        ticks += amount;
+        return ticks;
+    }
+
     function failAfterCallback(uint32 hops) external {
         require(msg.sender == peer, "unexpected Ethereum caller");
         ++ticks;
