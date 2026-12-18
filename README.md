@@ -33,6 +33,7 @@ make pricebook-deploy
 
 The receipt contains `"status": "settled"` and the ABI-encoded price of 21 in `results`. Leave the network running to try the data-dependent purchase below. Run `make network-down` when finished. The next start creates a fresh deployment.
 
+If setup stops while the nodes are running, keep the active state directory and repeat the original `make eez-up` or `make multi-up` command with the same `EEZ_RUN_DIR`. Setup checks outstanding Aztec transactions, reuses signed Ethereum transactions and rebuilds the routing files. On a matching installation that predates the deployment journal, it can recover the original contract addresses from the first Aztec checkpoint and the subsequent Anvil transactions. `make test-multi` interrupts registration and joint deployment, then checks that the same contracts handle new requests.
 
 ## Available commands
 

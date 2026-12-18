@@ -53,6 +53,8 @@ node --input-type=module -e '
     throw Error("Incompatible active network or proof mode. Run make network-down before restarting.");
   }
 '
+exec 8>"$run_dir/operation.lock"
+flock 8
 node src/deploy.ts
 if [[ -s "$run_dir/active/peer/network.json" ]]; then
   EEZ_STATE="$run_dir/active/peer" EEZ_GROUP="$run_dir/active" node src/deploy.ts

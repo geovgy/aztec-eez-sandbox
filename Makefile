@@ -142,8 +142,11 @@ test-multi test-native-joint: build
 	cd tests/multi/noir && aztec compile
 	@set -eu; mkdir -p .state; EEZ_RUN_DIR=$$(mktemp -d "$(CURDIR)/.state/multi-XXXXXX"); export EEZ_RUN_DIR; \
 	  trap 'bash scripts/network.sh down' EXIT; \
+	  if [[ $${EEZ_PROOF_MODE:-mock} == mock ]]; then bash tests/multi/deployment.sh; fi; \
 	  $(MAKE) multi-up; \
-	  flock "$$EEZ_RUN_DIR/operation.lock" node tests/multi/test.ts $(joint_args)
+	  if [[ $${EEZ_PROOF_MODE:-mock} == mock ]]; then node tests/multi/deployment.ts; fi; \
+	  flock "$$EEZ_RUN_DIR/operation.lock" node tests/multi/test.ts $(joint_args); \
+	  if [[ $${EEZ_PROOF_MODE:-mock} == mock ]]; then node tests/multi/deployment.ts --after-settlement; fi
 
 test-batch: build
 	@set -eu; mkdir -p .state; EEZ_STATE=$$(mktemp -d "$(CURDIR)/.state/batch-XXXXXX"); \

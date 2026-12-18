@@ -7,10 +7,12 @@ import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { AccountFeePaymentMethodOptions } from '@aztec-labs/entrypoints/account';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { ContractInstancePublishedEvent } from '@aztec-labs/protocol-contracts/instance-registry';
 import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
-import { createAztecNodeClient } from '@aztec-labs/aztec.js/node';
+import { createAztecNodeClient, waitForTx } from '@aztec-labs/aztec.js/node';
 import type { ExecutionPayload, PublicSimulationOutput, Tx } from '@aztec-labs/stdlib/tx';
-import { TxStatus } from '@aztec-labs/stdlib/tx';
+import { TxHash, TxStatus } from '@aztec-labs/stdlib/tx';
 import { publicationWaitMs } from './proof-config.ts';
 import { stateDir, root, read, save, has } from './state.ts';
 
@@ -117,3 +119,25 @@ export async function aztec() {
   };
 }
 export type AztecSession = Awaited<ReturnType<typeof aztec>>;
+
+export async function setupBlock(az: AztecSession, number: number) {
+  const block = await az.node.getBlock(BlockNumber(number), { includeTransactions: true, includeL1PublishInfo: true });
+  if (!block?.l1.published) throw Error('Setup checkpoint is not yet published');
+  const instances = ContractInstancePublishedEvent.extractContractInstanceEvents(block.body.txEffects.flatMap(tx => tx.privateLogs));
+  return { instances, l1: block.l1.blockNumber, root: block.archive.root.toString() };
+}
+
+// A deterministic address can be visible at a proposed block before the
+// checkpoint is safe to use. Resume the outstanding wallet transaction
+// before deciding whether a setup call needs another submission.
+export async function ensureSetup(az: AztecSession, name: string, installed: () => Promise<boolean>, send: () => Promise<unknown>) {
+  const id = 'setup-' + name;
+  if (has('submitted-' + id)) {
+    const hash = TxHash.fromString(read('submitted-' + id).aztecTx);
+    const receipt = await az.node.getTxReceipt(hash);
+    if (!receipt.isDropped() && (receipt.isPending() || receipt.hasExecutionSucceeded())) {
+      await waitForTx(az.node, hash, checkpointWait);
+    }
+  }
+  if (!await installed()) await az.signAndSubmit(id, send, az.operator);
+}

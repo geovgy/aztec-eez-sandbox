@@ -12,7 +12,7 @@ const contracts = {
   ECDSAProofSystem: [],
   AztecEpochProofSystem: ['verificationKey', 'domain', 'VERIFIER_CODE_HASH'],
   TransparentUpgradeableProxy: [],
-  LocalComposer: ['builder',
+  LocalComposer: ['builder', 'rid', 'registry', 'nativeRollup',
     'proofDigest', 'registerProxy', 'noirForProxy', 'settleComposed', 'composedProofDigest',
     'setBundlePoster',
     'customProofDigest', 'registerPair', 'registered', 'customIntentHash', 'settleCustom', 'CustomSettled',

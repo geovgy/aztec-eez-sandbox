@@ -9,7 +9,7 @@ import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
 import { SimulationError } from '@aztec-labs/stdlib/errors';
 import { mergeExecutionPayloads, type ExecutionPayload } from '@aztec-labs/stdlib/tx';
 import { type Hex, concatHex, encodeErrorResult, getAddress, parseAbi, toHex } from 'viem';
-import { checkpointWait, type AztecSession } from './aztec.ts';
+import { checkpointWait, ensureSetup, type AztecSession } from './aztec.ts';
 import { children, discardsAztecLogs, MAX_CROSSINGS, rollbackMasks, staticReplyWindows, staticRoot, subtreeEnd, type Inspect, type TreeCall, type UnquotedCall } from './call-tree.ts';
 import { deliveryGas, sameGas } from './gas.ts';
 import { callFields, pack, unpack } from './custom-codec.ts';
@@ -28,18 +28,19 @@ export async function sourceRouter(az: AztecSession, create = false) {
   });
   const known = has('source-router') ? read('source-router').router : undefined;
   const address = known ? AztecAddress.fromStringUnsafe(known) : (await deploy.getInstance()).address;
-  if (!known && !await az.node.getContract(address)) {
-    if (!create) throw Error('Run make eez-up to deploy the Aztec EEZ router');
-    await deploy.send({ from: az.operator, wait: checkpointWait });
+  if (!create && !known && !await az.node.getContract(address)) {
+    throw Error('Run make eez-up to deploy the Aztec EEZ router');
   }
   if (create && !known) {
+    await ensureSetup(az, 'source', async () => !!await az.node.getContract(address),
+      () => deploy.send({ from: az.operator, wait: checkpointWait }));
     const router = Contract.at(inbound, loadArtifact('custom-router/target/eez_router-EEZRouter.json'), az.wallet);
-    const { result: bound }: { result: AztecAddress } = await router.methods.tree_source().simulate({ from: az.operator });
-    if (BigInt(bound.toString()) === 0n) {
-      await router.methods.bind_tree_source(address).send({ from: az.operator, wait: checkpointWait });
-    } else if (!bound.equals(address)) {
-      throw Error('Inbound router is connected to a different EEZ source router');
-    }
+    await ensureSetup(az, 'binding', async () => {
+      const { result: bound }: { result: AztecAddress } = await router.methods.tree_source().simulate({ from: az.operator });
+      if (BigInt(bound.toString()) === 0n) return false;
+      if (!bound.equals(address)) throw Error('Inbound router is connected to a different EEZ source router');
+      return true;
+    }, () => router.methods.bind_tree_source(address).send({ from: az.operator, wait: checkpointWait }));
     save('source-router', { router: address.toString() });
   }
   return Contract.at(address, artifact, az.wallet);

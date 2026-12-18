@@ -3,9 +3,10 @@ import { join } from 'node:path';
 import { BatchCall, Contract } from '@aztec-labs/aztec.js/contracts';
 import { APP_MAX_CALLS } from '@aztec-labs/entrypoints/encoding';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
 import { decodeAbiParameters, getAddress, type Hex, parseAbiParameters } from 'viem';
-import { type AztecSession, checkpointWait } from './aztec.ts';
+import { type AztecSession, checkpointWait, ensureSetup, setupBlock } from './aztec.ts';
 import { submitComposedStaticBundle, submitStaticRead } from './static-read.ts';
 import { deployer, ethereum, ethereumAccount, evmWallet, settlementABI, user } from './ethereum.ts';
 import { artifact, has, read, root, save, rollupId } from './state.ts';
@@ -25,15 +26,35 @@ const routerArtifact = () =>
 
 export async function enableCustom(az: AztecSession) {
   requireDiscovery();
+  const deployment = read('deployment');
   if (!has('custom')) {
-    const { contract } = await Contract.deploy(az.wallet, routerArtifact(), [az.operator, az.user, az.alternate])
-      .send({ from: az.operator, wait: checkpointWait });
-    save('custom', { router: contract.address.toString() });
+    const deploy = Contract.deploy(az.wallet, routerArtifact(), [az.operator, az.user, az.alternate], 'constructor',
+      { deployer: az.operator, salt: Fr.ZERO });
+    const expected = await deploy.getInstance();
+    let address = deployment.inboundRouter ? AztecAddress.fromStringUnsafe(deployment.inboundRouter) : expected.address;
+    // Legacy inbound deployments used a random salt. Recover the matching
+    // published instance if setup stopped before it could save the address.
+    if (!deployment.inboundRouter && (!has('deployment-progress') || read('deployment-progress').legacy)) {
+      const last = await az.node.getBlockNumber();
+      for (let height = 2; height <= last; ++height) {
+        const { instances } = await setupBlock(az, height);
+        const installed = instances.find(e => e.deployer.equals(az.operator) &&
+          e.contractClassId.equals(expected.currentContractClassId) && e.initializationHash.equals(expected.initializationHash));
+        if (installed) {
+          address = installed.address;
+          break;
+        }
+      }
+    }
+    await ensureSetup(az, 'inbound', async () => !!await az.node.getContract(address), async () => {
+      if (!address.equals(expected.address) || deployment.inboundRouter) throw Error('Recorded inbound router is missing from Aztec');
+      await deploy.send({ from: az.operator, wait: checkpointWait });
+    });
+    save('custom', { router: address.toString() });
   }
   const router: Hex = read('custom').router;
   // The inbound router is now part of the deterministic SourceRouter
   // constructor. Keep it with the network metadata used for cold recovery.
-  const deployment = read('deployment');
   if (deployment.inboundRouter !== router) save('deployment', { ...deployment, inboundRouter: router });
   await sourceRouter(az, true);
   return router;
