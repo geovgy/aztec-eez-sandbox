@@ -9,6 +9,9 @@ NODE_OPTIONS="${NODE_OPTIONS:-} --import=./tests/proof/observe.ts" bash scripts/
 node src/e2e.ts
 node tests/proof/publication.ts
 bash scripts/network.sh down
+bash scripts/network.sh up
+node tests/proof/fees.ts
+bash scripts/network.sh down
 export EEZ_PROOF_WINDOW_MS=1
 if bash scripts/network.sh up > "$EEZ_RUN_DIR/rejection.log" 2>&1; then
   echo 'Expected the deadline to prevent deployment' >&2
