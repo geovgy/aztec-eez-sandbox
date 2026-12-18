@@ -20,7 +20,7 @@ The original priorities are listed below. The [P0 conformance baseline](#conform
 |---|---|
 | Shared conformance | `make eez-reference test-parity` runs the pinned EVM reference and compares four equivalent rollback and revert fixtures with mined Ethereum/Aztec requests. |
 | P1 | `make test-parity test-routes` exercises delivery limits in both VMs, the static candidate scan, gas-sensitive outcomes and the high-gas workload. [Gas settings](../README.md#delivery-gas) |
-| P2 | `make swap-demo` checks token supplies, backing, per-owner authorization, caught rollback, replay, recipient validation, third-party redemption and surplus collateral. [Token flows](../README.md#swap-private-aztec-tokens-on-anvil) |
+| P2 | `make swap-demo` checks runtime asset registration, swaps in both directions on overlapping pairs, token supplies, backing, per-owner authorization, caught rollback, replay, recipient validation, third-party redemption and surplus collateral. [Token flows](../README.md#swap-private-aztec-tokens-on-anvil) |
 | P3 | `make test-multi test-batch` runs two Aztec nodes, recovers the signed joint block after builder crashes and exercises the general EEZ and EEZL2 lifecycle on Anvil. [Joint calls](../README.md#two-aztec-rollups-on-one-l1) · [Batch API](../src/batch.ts) |
 | P4 | `make test-batch test-proof test-circuits test-multi-sim` checks independent proof subsets, a real pinned Honk proof, simulated live checkpoints and expiry during joint proving. `make test-native` and `make test-native-joint` generate fresh proofs. [Verification domains, timing and trust assumptions](proof-backed-settlement.md) |
 
@@ -67,7 +67,7 @@ Verify zero and nonzero caps, shortages, and a static lookup whose candidate sca
 
 The [wire test](../tests/parity/test.ts) uses the pinned [Bridge](../lib/eez-core-protocol/src/periphery/Bridge.sol) and a [Noir counterpart](../tests/parity/noir/src/main.nr). It locks ERC-20 funds, credits a wrapped balance and releases the original funds on redemption. Both directions pass the original 384-byte `receiveTokens` arguments.
 
-Build on [`make swap-demo`](../README.md#swap-private-aztec-tokens-on-anvil). The demo already combines an Aztec token burn, an Ethereum ERC-20 swap and an Aztec mint in one settlement. Shielding and unshielding happen separately.
+[`make swap-demo`](../README.md#swap-private-aztec-tokens-on-anvil) combines an Aztec token burn, an Ethereum ERC-20 swap and an Aztec mint in one settlement. It also swaps on Ethereum before crediting an Aztec recipient. The vault deployer registers assets and pools at runtime. Shielding and unshielding happen separately.
 
 1. Generalize the [Noir swap app](../examples/swap/noir/src/main.nr) and [Ethereum vault](../contracts/examples/SwapVault.sol) to support token operations initiated from either chain. Keep EEZ call value at zero and pass token identities and amounts as application arguments.
 2. Extend the [demo checks](../examples/swap/demo.ts) to nested calls and caught rollbacks. Verify authorization, recipient balances and token supply against vault backing after settlement, rejection and retry. Replaying a settled operation must leave balances unchanged.

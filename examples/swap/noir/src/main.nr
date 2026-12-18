@@ -4,7 +4,7 @@ use aztec::macros::aztec;
 pub contract TokenSwap {
     use aztec::{
         macros::{functions::{external, initializer, internal, view}, storage::storage},
-        protocol::{address::AztecAddress, traits::FromField},
+        protocol::{address::AztecAddress, traits::{FromField, ToField}},
         state_vars::{Map, PublicImmutable, PublicMutable},
     };
     use ethereum_proxy::EthereumProxy;
@@ -14,28 +14,20 @@ pub contract TokenSwap {
     struct Storage<Context> {
         inbound: PublicImmutable<AztecAddress, Context>,
         vault: PublicImmutable<Field, Context>,
-        erc_a: PublicImmutable<Field, Context>,
-        erc_b: PublicImmutable<Field, Context>,
+        token_for_asset: Map<Field, PublicMutable<AztecAddress, Context>, Context>,
+        asset_for_token: Map<AztecAddress, PublicMutable<Field, Context>, Context>,
         vault_proxy: PublicImmutable<AztecAddress, Context>,
         alice: PublicImmutable<AztecAddress, Context>,
-        token_a: PublicImmutable<AztecAddress, Context>,
-        token_b: PublicImmutable<AztecAddress, Context>,
         burn_nonce: Map<AztecAddress, PublicMutable<Field, Context>, Context>,
     }
 
     #[external("public")]
     #[initializer]
-    fn constructor(vault_proxy: AztecAddress, alice: AztecAddress, token_a: AztecAddress, token_b: AztecAddress,
-        inbound: AztecAddress, vault: Field, erc_a: Field, erc_b: Field) {
-        assert((erc_a != 0) & (erc_b != 0) & (erc_a != erc_b) & (token_a != token_b), "invalid token pair");
+    fn constructor(vault_proxy: AztecAddress, alice: AztecAddress, inbound: AztecAddress, vault: Field) {
         self.storage.inbound.initialize(inbound);
         self.storage.vault.initialize(vault);
-        self.storage.erc_a.initialize(erc_a);
-        self.storage.erc_b.initialize(erc_b);
         self.storage.vault_proxy.initialize(vault_proxy);
         self.storage.alice.initialize(alice);
-        self.storage.token_a.initialize(token_a);
-        self.storage.token_b.initialize(token_b);
     }
 
     #[external("public")]
@@ -49,14 +41,15 @@ pub contract TokenSwap {
         nonce
     }
 
+    #[external("public")]
+    #[view]
+    fn token_for(asset: Field) -> AztecAddress { self.storage.token_for_asset.at(asset).read() }
+
     #[internal("public")]
     fn asset_token(asset: Field) -> AztecAddress {
-        if asset == self.storage.erc_a.read() {
-            self.storage.token_a.read()
-        } else {
-            assert(asset == self.storage.erc_b.read(), "unknown backing asset");
-            self.storage.token_b.read()
-        }
+        let token = self.storage.token_for_asset.at(asset).read();
+        assert(!token.is_zero(), "unknown backing asset");
+        token
     }
 
     // Each EVM word consists of two big-endian 128-bit limbs. Reject
@@ -73,6 +66,30 @@ pub contract TokenSwap {
         assert((self.msg_sender() == self.storage.inbound.read()) & (sender == self.storage.vault.read()),
             "vault only");
         let asset = self.internal.word(args[1], args[2]);
+        if selector == 0x5e6095b2 { // registerAsset(address,bytes32)
+            let address = AztecAddress::from_field(self.internal.word(args[3], args[4]));
+            assert((args[0] == 64) & (asset != 0) & (args[1] as u32 as Field == args[1]) &
+                !address.is_zero(), "invalid asset");
+            assert(self.storage.token_for_asset.at(asset).read().is_zero() &
+                (self.storage.asset_for_token.at(address).read() == 0), "asset already registered");
+            let wrapped = Token::at(address);
+            assert((self.view(wrapped.get_admin()) == self.address.to_field()) &
+                self.view(wrapped.is_minter(self.address)) & (self.view(wrapped.total_supply()) == 0),
+                "expected empty app-controlled token");
+            self.storage.token_for_asset.at(asset).write(address);
+            self.storage.asset_for_token.at(address).write(asset);
+            let mut ack = [0; 17];
+            ack[0] = 32;
+            ack[1] = args[3];
+            ack[2] = args[4];
+            ack
+        } else {
+            self.internal.receive_asset(asset, selector, args)
+        }
+    }
+
+    #[internal("public")]
+    fn receive_asset(asset: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         let token = Token::at(self.internal.asset_token(asset));
         let credit = selector == 0x962d2e4c; // credit(address,bytes32,uint128)
         if credit {
@@ -121,22 +138,29 @@ pub contract TokenSwap {
     }
 
     #[external("public")]
-    fn swap(amount_in: u128, minimum_out: u128) {
+    fn swap(input: Field, output: Field, amount_in: u128, minimum_out: u128) {
         let alice = self.storage.alice.read();
         assert(self.msg_sender() == alice, "Alice only");
+        assert((input != output) & (amount_in > 0), "invalid swap");
+        let sold = Token::at(self.internal.asset_token(input));
+        let bought = Token::at(self.internal.asset_token(output));
         // The one-use burn approval and nonce advance both roll back if the swap fails.
         let nonce = self.internal.consume_nonce(self.msg_sender());
-        self.call(Token::at(self.storage.token_a.read()).burn_public(alice, amount_in, nonce));
+        self.call(sold.burn_public(alice, amount_in, nonce));
 
         let mut args = [0; 17];
-        args[0] = 64;
-        args[2] = amount_in as Field;
-        args[4] = minimum_out as Field;
+        args[0] = 128;
+        args[2] = input as u128 as Field;
+        args[1] = (input - args[2]) / 340282366920938463463374607431768211456;
+        args[4] = output as u128 as Field;
+        args[3] = (output - args[4]) / 340282366920938463463374607431768211456;
+        args[6] = amount_in as Field;
+        args[8] = minimum_out as Field;
         let vault = EthereumProxy::at(self.storage.vault_proxy.read());
-        let result = self.call(vault.call_ethereum(0xf3bfa1f3, args)); // swap(uint128,uint128)
+        let result = self.call(vault.call_ethereum(0x4535d433, args)); // swap(address,address,uint128,uint128)
         let amount_out = result[2] as u128;
         assert((result[0] == 32) & (result[1] == 0) & (result[2] == amount_out as Field), "invalid L1 result");
         assert((amount_out > 0) & (amount_out >= minimum_out), "minimum output");
-        self.call(Token::at(self.storage.token_b.read()).mint_to_public(alice, amount_out));
+        self.call(bought.mint_to_public(alice, amount_out));
     }
 }

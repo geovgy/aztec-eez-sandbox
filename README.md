@@ -118,12 +118,14 @@ To start on Aztec, select the Noir book with the same alias. Its constructor sto
 make swap-demo
 ```
 
-Each run deploys two reference tokens on Aztec 6.0.0. On Anvil it deploys the corresponding ERC-20s, a funded vault, and a fee-free constant-product pool. Alice starts with 100 private A backed by 100 ERC-20 A in the vault. All amounts are whole token units.
+Each run deploys a vault on Anvil and a swap app on Aztec 6.0.0. The vault deployer registers standard, exact-transfer ERC-20s and creates fee-free constant-product pools. Each registration pairs one ERC-20 with one empty Aztec token controlled by the app. The EEZ call installs the same mapping on both chains. A token can belong to several pools, and either member of a pair can be sold. Amounts use the underlying token’s smallest unit. The example assets have zero decimals.
+
+The driver starts by registering A and B, funding the A/B pool and depositing 100 A for Alice. She shields the 100 A on Aztec. The vault holds the underlying 100 ERC-20 A.
 
 1. Alice unshields 30 A into her public balance. In the same wallet transaction she authorizes the Noir swap app to burn exactly 30 A once, using the app’s current burn nonce.
 2. The pool initially quotes 58 B. An independent trader sells A after the quote, reducing the output to 48 B. The first swap requires 58, so settlement fails. The example checks that Alice still has 70 private A and 30 public A, that zero B was issued, and that the pool recorded only the independent trade.
-3. Alice calls the Noir app’s `swap(u128,u128)` with 30 A and a new minimum of 48 B. The failed settlement rolled back the burn and nonce, so the same approval is still valid. The Noir app calls its stored vault proxy. On Anvil the vault exchanges 30 ERC-20 A for 48 ERC-20 B. The app mints that amount to Alice’s public B balance. The driver verifies both Aztec token supplies against the underlying vault balances.
-4. Alice shields all 48 B, then sends 1 B privately to a second account to demonstrate spendability. She finishes with 70 private A, 47 private B, and zero public A or B.
+3. Alice calls the Noir app’s `swap(Field,Field,u128,u128)` with the underlying A and B addresses, 30 A and a new minimum of 48 B. The failed settlement rolled back the burn and nonce, so the same approval is still valid. The Noir app calls its stored vault proxy. On Anvil the vault exchanges 30 ERC-20 A for 48 ERC-20 B. The app mints that amount to Alice’s public B balance. The driver verifies both Aztec token supplies against the underlying vault balances.
+4. Alice shields all 48 B, then sends 1 B privately to a second account to demonstrate spendability. At this point she holds 70 private A, 47 private B, and zero public A or B.
 
 The burn, L1 swap, and public mint settle together. Unshielding and shielding are separate Aztec wallet transactions. The swap amounts and ERC-20 transfers are public. This example uses the demo’s local attester and development proving settings. [Example driver](examples/swap/demo.ts) · [Noir swap app](examples/swap/noir/src/main.nr) · [Anvil vault and pool](contracts/examples/SwapVault.sol)
 
@@ -133,12 +135,14 @@ After the swap, an Ethereum trader approves 19 B for the vault and deposits them
 
 Bob authorizes one burn to withdraw 7 B to a separate Ethereum recipient. After discovery, the demo temporarily sets a stale registry root to force rejection. It restores the root and checks that the burn approval, nonce, backing and balances survived. Bob retries with the same approval. The vault calls back to check the reduced Aztec supply. The driver replays the deposit and withdrawal, then checks that neither changes the balances again. It also checks that out-of-range recipients leave allowances, approvals and balances intact.
 
-Finally, the trader sends 1 B directly to the vault and Bob voluntarily burns 1 B on Aztec. The next deposit reconciles the vault’s accounted backing with the lower supply. After another withdrawal the vault holds two extra ERC-20 units. Neither the donation nor the unrelated burn creates a redeemable claim.
+Next the trader sends 1 B directly to the vault and Bob voluntarily burns 1 B on Aztec. The next deposit reconciles the vault’s accounted backing with the lower supply. After another withdrawal the vault holds two extra ERC-20 units. Neither the donation nor the unrelated burn creates a redeemable claim.
 
-At the end, the demo prints a command with the actual operation ID and Aztec application address. Run it to retrieve the original receipt without spending again.
+With A and B still in circulation, the deployer registers C and creates a B/C pool on the same vault. The driver checks that invalid registrations, duplicate pairs and a failed remote credit leave balances intact. An Ethereum trader calls `swapAndDeposit` to sell 30 C and credit Alice with 9 B. Alice swaps those 9 B for 29 C and sells 15 C back for 4 B. Each Aztec-origin swap reads the two live token supplies through nested calls before minting. The checks cover the pool reserves, surplus collateral, token approvals, balances and replay of each operation.
+
+The demo prints a command with the actual operation ID, app and ERC-20 addresses. Run it to retrieve the original receipt without spending again.
 
 ```sh
-./eez compose --chain aztec --id "$swapId" "$noirApp" 'swap(u128,u128)' 30 48
+./eez compose --chain aztec --id "$swapId" "$noirApp" 'swap(Field,Field,u128,u128)' "$ercA" "$ercB" 30 48
 ```
 
 ## Test your own contracts

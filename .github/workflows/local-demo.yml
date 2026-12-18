@@ -69,7 +69,9 @@ jobs:
             jq -e '.status == "settled" and (.results | length == 1)'
           swap_id=$(jq -er .id "$active/swap-request.json")
           swap_app=$(jq -er .to "$active/swap-request.json")
-          ./eez compose --chain aztec --id "$swap_id" "$swap_app" 'swap(u128,u128)' 30 48 |
+          swap_deployment="$active/swap-deployment-$swap_id.json"
+          ./eez compose --chain aztec --id "$swap_id" "$swap_app" 'swap(Field,Field,u128,u128)' \
+            "$(jq -er .ercA "$swap_deployment")" "$(jq -er .ercB "$swap_deployment")" 30 48 |
             jq -e --arg id "$swap_id" '.id == $id and .status == "settled"'
           make eez-register REQUEST="$active/example-pair.json"
           for request in to-aztec to-ethereum read-aztec read-ethereum batch-to-aztec batch-to-ethereum; do

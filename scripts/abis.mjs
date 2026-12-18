@@ -35,7 +35,9 @@ const contracts = {
   JointRelay: ['setBias', 'calls', 'bias', 'bump', 'setPath', 'helper'],
   JointHelper: ['calls'],
   TreeCounter: ['longArgument', 'longOutput', 'largeOuter', 'fillSlots', 'echo', 'echoPayload', 'echoRaw', 'readMany', 'bind', 'step', 'peek', 'ticks', 'readChain', 'bump', 'catchFailure', 'repeatFailure', 'catchReadFailure', 'staticRateChanges', 'staticRateRetry', 'startAztecNestedRates', 'forceRollback', 'forceIdenticalRetry', 'Rejected'],
-  SwapVault: ['tokenA', 'tokenB', 'pool', 'bindProxy', 'swap', 'deposit', 'retryDeposit', 'release', 'backing', 'Deposited', 'Released'],
+  SwapVault: ['aztecToken', 'underlying', 'pool', 'bindProxy', 'registerAsset', 'createPool', 'swap', 'swapAndDeposit',
+    'deposit', 'retryDeposit', 'release', 'backing', 'Deposited', 'Released', 'AssetRegistered', 'PoolCreated', 'Swapped'],
+  SwapAsset: [],
   SwapPool: ['quote', 'swap'],
 };
 const sources = {
@@ -43,6 +45,7 @@ const sources = {
   LocalCounter: 'LocalComposer',
   LocalCaller: 'LocalComposer',
   SwapPool: 'SwapVault',
+  SwapAsset: 'SwapVault',
 };
 const bindings = {};
 for (const [name, methods] of Object.entries(contracts)) {
