@@ -80,7 +80,12 @@ function replayPosition(plan: readonly UnquotedCall[], id: number) {
     for (const sibling of children(plan, scope)) {
       if (sibling.id >= boundary) break;
       if (!sibling.call.isStatic && sibling.call.success &&
-          (sibling.call.rollback & plan[boundary - 1].rollback) === sibling.call.rollback) afterWrite = sibling.id;
+          (sibling.call.rollback & plan[boundary - 1].rollback) === sibling.call.rollback) {
+        // The replay contract sets lastWrite to the row it actually
+        // matched. Reusing a rolled-back sibling leaves that physical ID.
+        const prior = sibling.call.replayOf;
+        afterWrite = prior && plan[prior - 1].parent === scope ? prior : sibling.id;
+      }
     }
   }
   return { scope: BigInt(scope), afterWrite: BigInt(afterWrite) };

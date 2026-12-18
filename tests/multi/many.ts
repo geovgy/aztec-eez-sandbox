@@ -8,10 +8,11 @@ import { decodeFunctionData, encodeFunctionData, getAddress, parseEventLogs, toH
 import { abis } from '../../out/demo-abis.ts';
 import { checkpointWait } from '../../src/aztec.ts';
 import { noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
+import { MAX_CROSSINGS } from '../../src/limits.ts';
 import { registerProxy } from '../../src/custom.ts';
 import { ethereum, ethereumAccounts, evmWallet } from '../../src/ethereum.ts';
 import { composeJoint, prepareJoint, publishJoint, registerRollupProxy, withRollups } from '../../src/joint.ts';
-import { jointConfig, participantIds } from '../../src/joint-tree.ts';
+import { jointConfig, jointTree, participantIds } from '../../src/joint-tree.ts';
 import { newId } from '../../src/operations.ts';
 import { loadArtifact } from '../../src/replies.ts';
 import { artifact, has, onRollup, read, save, stateDir } from '../../src/state.ts';
@@ -205,6 +206,36 @@ await withRollups(async sessions => {
 
   await fromEthereum(1, 17n);
   await fromEthereum(n - 1, 19n);
+
+  // The first receiver reverts after the rest of the chain has answered.
+  // Later rollups do not see that edge in their own projection, but must
+  // discard all its descendants and still commit the final successful call.
+  {
+    const before = await state();
+    const amount = 23n;
+    const count = Math.min(n - 1, Math.floor(MAX_CROSSINGS / 3));
+    const start = n - count - 1;
+    const req = { id: newId(), origin: ids[start], to: apps[start].noirApp,
+      data: await noirCalldata('catch_then_commit((Field),u128)', [direct[start], String(amount)]) };
+    const plan = await prepareJoint(sessions, req);
+    assert.deepEqual(participantIds(plan), ids.slice(start));
+    for (const id of ids.slice(start + 2)) {
+      const incoming = jointTree(plan, id).filter(c => c.fromEthereum);
+      assert.deepEqual(incoming.map(c => c.rollback), [1, 2, 0]);
+    }
+    const result = await publishJoint(sessions, plan);
+    assert.equal(result.status, 'settled', JSON.stringify(result));
+    assert.equal(result.outcomes.length, count * 3);
+    assert.deepEqual(result.outcomes.map(c => c.discarded), plan.calls.map((_, i) => i < count * 2));
+    const after = await state();
+    for (const [i, row] of after.rows.entries()) {
+      assert.equal(row.total, before.rows[i].total + (i > start ? amount : 0n));
+      assert.equal(row.number, before.rows[i].number + BigInt(i >= start));
+    }
+    assert.equal(after.rows[start].received, after.rows.slice(start + 1).reduce((sum, row) => sum + row.total, 0n));
+    assert.deepEqual(await composeJoint(sessions, req), result);
+    console.log('PASS', count + 1, 'rollups discard descendants of two hidden failed deliveries before committing the follow-up');
+  }
 
   const before = await state();
   const quote = await prepareJoint(sessions, await request(0, 13n, true));

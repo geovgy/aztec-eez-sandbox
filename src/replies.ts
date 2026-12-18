@@ -9,11 +9,11 @@ import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
 import { Gas } from '@aztec-labs/stdlib/gas';
 import { SimulationError } from '@aztec-labs/stdlib/errors';
 import { mergeExecutionPayloads, type ExecutionPayload, type PublicSimulationOutput } from '@aztec-labs/stdlib/tx';
-import { type Hex, concatHex, encodeErrorResult, getAddress, parseAbi, toHex } from 'viem';
+import { type Hex, concatHex, getAddress, toHex } from 'viem';
 import { checkpointWait, ensureSetup, type AztecSession } from './aztec.ts';
 import { children, discardsAztecLogs, MAX_CROSSINGS, rollbackMasks, staticReplyWindows, staticRoot, subtreeEnd, type Inspect, type TreeCall, type UnquotedCall } from './call-tree.ts';
 import { deliveryGas, type GasSchedule } from './gas.ts';
-import { callFields, pack, unpack } from './custom-codec.ts';
+import { aztecRevertData, callFields, pack, unpack } from './custom-codec.ts';
 import { has, read, root, save } from './state.ts';
 import { avmFrames, avmScope, aztecStaticField, matchesAztecCall, verifyAztecTrace, type AvmFrame } from './avm-trace.ts';
 
@@ -247,11 +247,7 @@ export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, 
         if (length > 18) throw Error('Invalid Aztec EEZ outcome length');
         const raw = fields.slice(5, 5 + length);
         if (fields[3] === 1n) return { success: true, result: unpack(raw), rollbacks };
-        // An Aztec handler may supply exact ABI revert bytes. Otherwise keep
-        // the original AVM fields in a Solidity-decodable custom error.
-        const result = raw.length === 18 && raw[0] === 0x45455a08n ? unpack(raw.slice(1))
-          : encodeErrorResult({ abi: parseAbi(['error AztecRevert(uint256[] data)']), errorName: 'AztecRevert', args: [raw] });
-        return { success: false, result, aztecRevert: raw.map(value => toHex(value)), rollbacks };
+        return { success: false, result: aztecRevertData(raw), aztecRevert: raw.map(value => toHex(value)), rollbacks };
       }
       if (tag !== 0x45455a06n || fields.length !== 24 || !fromRouter) throw failure ?? Error('Invalid Aztec EEZ discovery probe');
       return { missing: { fromEthereum: false, isStatic: isStatic === 1n, noirApp: toHex(source, { size: 32 }),

@@ -31,6 +31,7 @@ contract JointRelay {
     address private immutable owner = msg.sender;
     uint256 public calls;
     uint256 public bias;
+    uint256 public total;
     JointHelper public immutable helper;
     enum Path { Direct, ViaHelper, RevertHelper, OriginQuote }
     Path public path;
@@ -51,9 +52,29 @@ contract JointRelay {
         bias = adjustment;
     }
 
+    function bumpAndRevert(uint256 amount) external returns (uint256) {
+        require(msg.sender == source);
+        ++calls;
+        target.bump(amount);
+        assembly ("memory-safe") {
+            mstore(0, amount)
+            revert(0, 32)
+        }
+    }
+
+    function observeAndBump(uint256 expected, uint256 amount) external returns (uint256) {
+        require(msg.sender == source && total == expected, "Ethereum rollback mismatch");
+        ++calls;
+        total += amount;
+        uint256 remote = target.bump(amount);
+        require(remote == total, "peer rollback mismatch");
+        return remote;
+    }
+
     function bump(uint256 amount) external returns (uint256) {
         require(msg.sender == source);
         ++calls;
+        total += amount;
         if (path == Path.ViaHelper) return helper.forward(amount, false) + bias;
         if (path == Path.RevertHelper) {
             try helper.forward(amount, true) returns (uint256) { revert("expected helper rollback"); }

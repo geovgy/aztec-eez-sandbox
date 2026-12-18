@@ -1,4 +1,4 @@
-import { type Address, getAddress, type Hex, isAddress, keccak256, slice } from 'viem';
+import { type Address, encodeErrorResult, getAddress, type Hex, isAddress, keccak256, parseAbi, slice } from 'viem';
 import { MAX_PAYLOAD_BYTES } from './limits.ts';
 import type { DeliveryGas } from './gas.ts';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -83,6 +83,14 @@ export function unpack(fields: readonly bigint[]): Hex {
   const end = size * 2;
   if (/[^0]/.test(hex.slice(end))) throw Error('Nonzero padding in Noir EEZ buffer');
   return ('0x' + hex.slice(0, end)) as Hex;
+}
+
+// A Noir handler can supply tagged ABI bytes. Otherwise preserve the
+// native fields in the same Solidity error for discovery and validation.
+export function aztecRevertData(raw: readonly bigint[]) {
+  if (raw.length > 18 || raw.some(field => field < 0n || field >= Fr.MODULUS)) throw Error('Invalid AVM revert fields');
+  return raw.length === 18 && raw[0] === 0x45455a08n ? unpack(raw.slice(1))
+    : encodeErrorResult({ abi: parseAbi(['error AztecRevert(uint256[] data)']), errorName: 'AztecRevert', args: [raw] });
 }
 
 export function callFields(data: Hex) {

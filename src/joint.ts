@@ -8,14 +8,14 @@ import { foundry } from 'viem/chains';
 import { abis } from '../out/demo-abis.ts';
 import { aztec, type AztecSession } from './aztec.ts';
 import { directCall, registerEthereumProxy } from './aztec-discovery.ts';
-import { type Inspect, MAX_CROSSINGS } from './call-tree.ts';
+import { applyRollbacks, type Inspect, MAX_CROSSINGS, retryRows } from './call-tree.ts';
 import { operationId, ethereumProxyForAztec } from './custom.ts';
 import { callFields, hexBytes, noirAddress, pack } from './custom-codec.ts';
 import { withEthereumReplay } from './discovery.ts';
 import { ethereum, ethereumAccount, nativeABI } from './ethereum.ts';
 import { gasAt, gasSchedule, matchesSchedule, type GasSchedule } from './gas.ts';
 import {
-  ETHEREUM, jointCommitment, jointConfig, jointLookup, jointPlan, jointPublisher, jointTree, participantIds, project, validateJoint,
+  ETHEREUM, jointCommitment, jointConfig, jointLookup, jointOutcomes, jointPlan, jointPublisher, jointTree, participantIds, project, validateJoint,
   type Crossing, type Endpoint, type JointPlan,
 } from './joint-tree.ts';
 import { abortJoint, publishLookup, recoverJoint } from './joint-publisher.ts';
@@ -90,24 +90,36 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
     for (;;) {
       const { rows, indices } = project(calls, chain);
       const probe = await inspectors.get(chain)!(rows, indices[focus]);
-      // An unanswered proxy reverts during discovery. That failure can
-      // unwind a helper and all its earlier calls. Only the replay with
-      // every reply present tells us which frames actually rolled back.
-      if ('retry' in probe || (!('missing' in probe) && probe.rollbacks?.some(Boolean))) {
-        throw Error('Joint composition requires a successful call tree without speculative retries');
+      // All children of this focus leave the same source VM. Map a
+      // physical quote back to its global row before cloning its subtree.
+      const rollback = applyRollbacks(calls, focus, probe);
+      if ('retry' in probe) {
+        const retry = indices.indexOf(probe.retry);
+        const replay = retryRows(calls, focus, retry, rollback);
+        if (replay[0].source.rollup !== chain) throw Error('Invalid joint retry origin');
+        const offset = calls.length + 1 - retry;
+        for (const [i, row] of replay.entries()) {
+          calls.push(i === 0 ? { ...row, rollback, retryOf: retry } : { ...row, parent: row.parent + offset,
+            ...(row.retryOf ? { retryOf: row.retryOf + offset } : {}) });
+        }
+        continue;
       }
       if ('done' in probe) {
         if (focus) throw Error('Missing joint result');
         return;
       }
       if ('result' in probe) {
-        if (!focus || !probe.success) throw Error('Joint destination reverted: ' + probe.result);
+        if (!focus) throw Error('Unexpected joint result for the outer transaction');
         pack(probe.result);
-        Object.assign(calls[focus - 1], { success: true, result: probe.result });
+        const { rollbacks: _, ...outcome } = probe;
+        Object.assign(calls[focus - 1], outcome);
         return;
       }
       if (calls.length >= MAX_CROSSINGS) throw Error('Joint EEZ tree exceeds ' + MAX_CROSSINGS + ' crossings');
       const m = probe.missing;
+      if (m.fromEthereum !== (chain === ETHEREUM) || (focus && calls[focus - 1].isStatic && !m.isStatic)) {
+        throw Error('Invalid joint direction or mutable call under a static frame');
+      }
       callFields(m.data);
       let source: Endpoint, target: Endpoint;
       if (chain === ETHEREUM) {
@@ -125,7 +137,7 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
           target = { ...peer, address: noirAddress(peer.address), proxy: expected };
         } else target = { rollup: ETHEREUM, address: m.evmApp };
       }
-      const edge: Crossing = { parent: focus, source, target, isStatic: m.isStatic, data: m.data, gas: gasAt(plan.gas, calls, focus) };
+      const edge: Crossing = { parent: focus, source, target, rollback: 0, isStatic: m.isStatic, data: m.data, gas: gasAt(plan.gas, calls, focus) };
       calls.push(edge);
       await visit(target.rollup, calls.length);
     }
@@ -160,7 +172,7 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
 
 export type JointResult = {
   status: 'settled'; id: Hex; commitment: Hex; block: string; posting: Hex; proposals: Hex[];
-  rollupIds: number[]; results: Hex[]; transactions: Hex[];
+  rollupIds: number[]; results: Hex[]; outcomes: ReturnType<typeof jointOutcomes>; transactions: Hex[];
   applicationTx?: Hex; applicationSender?: Address; confirmation?: Hex;
 } | { status: 'reverted'; id: Hex; reason: string };
 
@@ -190,7 +202,9 @@ export async function jointOutcome(sessions: Sessions, id: Hex): Promise<JointRe
     if (result?.status === 'settled') {
       const commitment = await ethereum().readContract({ address: joint, abi: abis.JointSettlement,
         functionName: 'completed', args: [id] });
-      if (commitment !== result.commitment || commitment === zeroHash || !isDeepStrictEqual(result.rollupIds, ids) ||
+      if (commitment !== result.commitment || commitment !== jointCommitment(plan) || commitment === zeroHash ||
+          !isDeepStrictEqual(result.outcomes, jointOutcomes(plan)) ||
+          !isDeepStrictEqual(result.results, plan.calls.map(c => c.result)) || !isDeepStrictEqual(result.rollupIds, ids) ||
           result.proposals.length !== (lookup ? 0 : ids.length) || result.transactions.length !== result.proposals.length ||
           (plan.origin === ETHEREUM && (!result.applicationTx || result.applicationSender !== plan.sender || !result.confirmation))) {
         throw Error('Joint receipt does not match L1');

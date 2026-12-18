@@ -1,6 +1,6 @@
 # EEZ sandbox parity plan
 
-The v21 sandbox supports public, zero-value nested calls between Ethereum and Aztec. The default profile runs one Aztec rollup, a local ECDSA attester, Aztec’s development verifier and an Anvil builder. The multi-node and native-proof profiles are opt-in. The optional ETH adapter remains outside this implementation. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
+The v22 sandbox supports public, zero-value nested calls between Ethereum and Aztec. The default profile runs one Aztec rollup, a local ECDSA attester, Aztec’s development verifier and an Anvil builder. The multi-node and native-proof profiles are opt-in. The optional ETH adapter remains outside this implementation. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
 
 ## Implementation order
 
@@ -21,7 +21,7 @@ The original priorities are listed below. The [P0 conformance baseline](#conform
 | Shared conformance | `make eez-reference test-parity` runs the pinned EVM reference and compares four equivalent rollback and revert fixtures with mined Ethereum/Aztec requests. |
 | P1 | `make test-parity test-routes` exercises delivery limits in both VMs, the static candidate scan, gas-sensitive outcomes and the high-gas workload. [Gas settings](../README.md#delivery-gas) |
 | P2 | `make swap-demo` checks runtime asset registration, swaps in both directions on overlapping pairs, token supplies, backing, per-owner authorization, caught rollback, replay, recipient validation, third-party redemption and surplus collateral. [Token flows](../README.md#swap-private-aztec-tokens-on-anvil) |
-| P3 | `make test-multi test-multi-many test-batch` runs groups of two and three Aztec nodes, checks both Ethereum and Aztec origins, participant subsets, recovers the signed joint block after builder crashes and exercises the general EEZ and EEZL2 lifecycle on Anvil. [Joint calls](../README.md#multiple-aztec-rollups-on-one-l1) · [Batch API](../src/batch.ts) |
+| P3 | `make test-multi test-multi-many test-batch` runs groups of two and three Aztec nodes, checks both origins, participant subsets, caught failures and retries, recovers the signed joint block after builder crashes and exercises the general EEZ and EEZL2 lifecycle on Anvil. [Joint calls](../README.md#multiple-aztec-rollups-on-one-l1) · [Batch API](../src/batch.ts) |
 | P4 | `make test-batch test-proof test-circuits test-multi-sim` checks independent proof subsets, a real pinned Honk proof, simulated live checkpoints and expiry during joint proving. `make test-native` and `make test-native-joint` generate fresh proofs. [Verification domains, timing and trust assumptions](proof-backed-settlement.md) |
 
 ## Conformance baseline
@@ -41,7 +41,7 @@ Run `make counter-demo test-e2e test-call-tree test-routes` for the Ethereum/Azt
 | `localCounterRevertAndRetry` | [Call tree](../tests/call-tree/test.ts) with `forceIdenticalRetry` | Both attempts return the same value. Only the retry increments the destination counter, from 0 to 1 upstream and from 12 to 13 in the sandbox. See the settlement checks below. |
 | `staticReadThenRollbackWriteL2` | [Call tree](../tests/call-tree/test.ts) with [`static_read_then_rollback_write`](../tests/call-tree/noir/src/main.nr) | Direct Ethereum calls `readChain(0)`, `bump(5)`, `readChain(0)` return 0, 5, 0 without callbacks. Only the write rolls back. Both counters finish at zero. The sandbox checks the mined `CallsReverted(0, 1, 1)` event. |
 | `rollbackGroupWithStaticReadThenWriteL2` | [Mixed group](../tests/call-tree/noir/src/main.nr) | Roll back a read and a write together. Only the follow-up increment persists. |
-| `nestedRollbackGroupsRestoreStateBeforeContinuationL2` | [Nested groups](../tests/parity/test.ts) | Inner rollback restores 1 and outer rollback restores 0. The observed results are 1, 3, 7, 9, 1, 17. The retry reuses row 1. |
+| `nestedRollbackGroupsRestoreStateBeforeContinuationL2` | [Single rollup](../tests/parity/test.ts) and [two rollups](../tests/multi/rollback.ts) | Inner rollback restores 1 and outer rollback restores 0. The observed results are 1, 3, 7, 9, 1, 17. The retry reuses row 1. The joint test also checks spans of four and two in the mined batch and both destination counters. |
 | `nestedBothValues`, `nestedBothValuesL2` | [Optional ETH adapter](#optional-eth-adapter-for-payable-ethereum-calls) pending | Send 10 wei each way with zero net delta. Ethereum-origin execution receives funds first. The reverse fixture requires prior backing. |
 | `gas-burn-multi` | [P1 workload](../tests/parity/test.ts) | Two 14M-gas burns return 1 then 2 with zero delivery cap and a raised local block limit. The upstream burner runs on L2. Here it runs on Ethereum, the EVM destination. Nonzero caps are tested separately. |
 

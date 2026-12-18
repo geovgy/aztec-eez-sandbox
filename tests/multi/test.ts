@@ -272,10 +272,19 @@ await withRollups(async sessions => {
       assert.equal(await helperCalls(), prior + 1n);
       await setPath(2);
       const before = await readState();
-      await assert.rejects(prepareJoint(sessions, await request(via, 2)), /without speculative retries/);
-      assert.deepEqual(await readState(), before);
+      const undo = await prepareJoint(sessions, await request(via, 2));
+      assert.deepEqual(undo.calls.map(c => c.rollback), [0, 1]);
+      const settled = await publishJoint(sessions, undo);
+      assert.equal(settled.status, 'settled', JSON.stringify(settled));
+      const after = await readState();
+      assert.deepEqual(settled.results.map(BigInt), [0n, before.values[1].total + 2n]);
+      assert.deepEqual(settled.outcomes.map(c => c.discarded), [false, true]);
+      assert.equal(after.values[0].received, 0n);
+      assert.equal(after.values[1].total, before.values[1].total);
+      assert.equal(after.calls, before.calls + 1n);
       assert.equal(await helperCalls(), prior + 1n);
-      console.log('PASS Solidity helper authenticates the second crossing and distinguishes a real rollback');
+      assert.deepEqual(await composeJoint(sessions, undo), settled);
+      console.log('PASS Solidity helper authenticates the second crossing and rolls back its successful callback');
     } finally {
       await setPath(0);
     }

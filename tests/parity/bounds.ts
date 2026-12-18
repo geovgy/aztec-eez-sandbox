@@ -9,6 +9,7 @@ import { readComposeFile } from '../../src/compose-file.ts';
 import { deliveryGas, gasAt, gasOptions, gasSchedule, matchesSchedule, matchesTreeGas, treeGasOptions } from '../../src/gas.ts';
 import { program } from '../../src/replies.ts';
 import { discoverTree, type TreeCall } from '../../src/call-tree.ts';
+import { project, type Crossing } from '../../src/joint-tree.ts';
 
 for (let size = 0; size <= 496; ++size) {
   const bytes = ('0x' + Array.from({ length: size }, (_, i) => ((255 - i) & 255).toString(16).padStart(2, '0')).join('')) as Hex;
@@ -115,6 +116,36 @@ const nested = await discoverTree(true, async calls => {
 });
 assert.deepEqual(nested.map(c => c.rollback), [3, 1]);
 console.log('PASS speculative probes preserve exited spans and final replay restores all rollback masks');
+
+// A projected incoming span can combine several hidden frames from
+// different chains. Keep each frame open only over its own descendants.
+function edge(parent: number, from: number, to: number, rollback = 0): Crossing {
+  const endpoint = (rollup: number) => ({ rollup, address: rollup === 0 ? zeroAddress : zeroHash,
+    ...(from && to ? { proxy: zeroAddress } : {}) });
+  return { parent, source: endpoint(from), target: endpoint(to), data: '0x12345678',
+    gas: deliveryGas(), isStatic: false, success: true, result: '0x', rollback };
+}
+for (const last of [0, 3]) {
+  const calls = [
+    edge(0, 1, 2, 1), edge(1, 2, last), edge(1, 2, last, 1), edge(1, 2, last),
+    { ...edge(0, 1, 2), success: false }, edge(5, 2, last), edge(5, 2, last),
+    edge(0, 1, 2), edge(8, 2, last),
+  ];
+  assert.deepEqual(project(calls, last).rows.map(r => r.rollback), [1, 3, 1, 4, 4, 0]);
+  assert.deepEqual(project(calls, 2).rows.map(r => r.rollback), [1, 0, 1, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(project(calls, 1).rows.map(r => r.rollback), [1, 0, 0]);
+}
+const loop = [
+  edge(0, 1, 2, 1), edge(1, 2, 3), edge(2, 3, 1),
+  { ...edge(0, 1, 2), retryOf: 1 }, edge(4, 2, 3), edge(5, 3, 1),
+];
+assert.deepEqual(project(loop, 1).rows.map(c => c.replayOf), [undefined, undefined, 1, 2]);
+for (const id of [2, 3]) {
+  const rows = project(loop, id).rows;
+  assert.ok(rows.every(c => c.replayOf === undefined));
+  assert.deepEqual(rows.map(c => c.rollback), [1, 0, 0, 0]);
+}
+console.log('PASS joint projections restore nested and failed frames and reuse physical rows only on the retrying VM');
 
 // A caught failed call can reuse the same physical EEZ row. A second
 // budget for that row cannot be applied, even if the request is well formed.

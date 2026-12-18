@@ -154,7 +154,10 @@ test-multi test-native-joint: build
 	  $(MAKE) multi-up; \
 	  if [[ $${EEZ_PROOF_MODE:-mock} == mock ]]; then node tests/multi/deployment.ts; fi; \
 	  flock "$$EEZ_RUN_DIR/operation.lock" node tests/multi/test.ts $(joint_args); \
-	  if [[ $${EEZ_PROOF_MODE:-mock} != native ]]; then flock "$$EEZ_RUN_DIR/operation.lock" node tests/multi/ethereum.ts; fi; \
+	  if [[ $${EEZ_PROOF_MODE:-mock} != native ]]; then \
+	    flock "$$EEZ_RUN_DIR/operation.lock" node tests/multi/ethereum.ts; \
+	    flock "$$EEZ_RUN_DIR/operation.lock" node tests/multi/rollback.ts; \
+	  fi; \
 	  if [[ $${EEZ_PROOF_MODE:-mock} == mock ]]; then node tests/multi/deployment.ts --after-settlement; fi
 
 test-batch: build

@@ -9,7 +9,7 @@ import { proveBatch, updatesWire, type ProofSystem, type Selection } from './bat
 import { checkpointEvidence, epochSystem } from './epoch-verifier.ts';
 import { ethereum, ethereumAccount, nativeABI, sandboxSigner, evmWallet } from './ethereum.ts';
 import { verifyEthereumTrace } from './evm-trace.ts';
-import { jointCommitment, jointConfig, jointLookup, jointPlan, jointPublisher, jointTree, participantIds, validateJoint, ETHEREUM, type JointPlan } from './joint-tree.ts';
+import { jointCommitment, jointConfig, jointLookup, jointOutcomes, jointPlan, jointPublisher, jointTree, participantIds, validateJoint, ETHEREUM, type JointPlan } from './joint-tree.ts';
 import type { JointResult } from './joint.ts';
 import { PublicationUncertain } from './candidate-block.ts';
 import { candidateBlock, verifyEpochInclusion, withL1Lock } from './l1-bundle.ts';
@@ -96,7 +96,7 @@ async function recoverLocked(id: Hex, abort?: string): Promise<JointResult | und
     }
     result = { status: 'settled', id, commitment, rollupIds: ids, posting: posting.hash, block: String(block.number),
       proposals: block.transactions.slice(0, n).map(t => t.hash), results: plan.calls.map(c => c.result!),
-      transactions: decoded.args[1].slice(0, n).map(a => a.aztecTx),
+      outcomes: jointOutcomes(plan), transactions: decoded.args[1].slice(0, n).map(a => a.aztecTx),
       ...(l1 ? { applicationTx: application.hash, applicationSender: plan.sender, confirmation: event.transactionHash } : {}) };
   } else {
     if (!abort) return;
@@ -271,6 +271,6 @@ async function publish(plan: JointPlan, txs: Staged[]): Promise<JointResult> {
       params: [application?.applicationTx ?? hash, { tracer: 'callTracer' }] });
     await verifyEthereumTrace(trace, tree, registry, l1, last.blockNumber);
     return { status: 'settled', id, commitment, rollupIds: ids, block: String(last.blockNumber), posting: hash, proposals,
-      results: plan.calls.map(c => c.result!), transactions: txs.map(t => t.anchor.aztecTx), ...application };
+      results: plan.calls.map(c => c.result!), outcomes: jointOutcomes(plan), transactions: txs.map(t => t.anchor.aztecTx), ...application };
   }, checkTime);
 }

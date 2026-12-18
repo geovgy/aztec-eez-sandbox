@@ -98,21 +98,40 @@ export function discardsAztecLogs(plan: readonly UnquotedCall[], index: number) 
   return false;
 }
 
+// Only keep rollback spans that exited before an unanswered crossing.
+// Replaying with the final reply reveals the true enclosing frame outcome.
+export function applyRollbacks(calls: { parent: number; rollback: number }[], focus: number, probe: Probe) {
+  const siblings = children(calls, focus);
+  const next = probe.rollbacks?.[siblings.length] ?? 0;
+  if (probe.rollbacks) {
+    const open = 'missing' in probe ? next : 0;
+    siblings.forEach(({ call }, i) => { call.rollback = (probe.rollbacks?.[i] ?? 0) & ~open; });
+  }
+  return next;
+}
+
+// A retry repeats an already discovered subtree. Its source must have
+// restored the earlier lookup position, or selected a static candidate.
+export function retryRows<T extends { parent: number; rollback: number; isStatic: boolean } & Partial<CallOutcome>>(
+  calls: readonly T[], focus: number, retry: number, rollback: number,
+) {
+  const source = calls[retry - 1];
+  if (!source || source.parent !== focus || source.result === undefined ||
+      (!source.isStatic && source.success !== false && (source.rollback & ~rollback) === 0)) {
+    throw Error('Invalid EEZ retry after source rollback');
+  }
+  const replay = calls.slice(retry - 1, subtreeEnd(calls, retry));
+  if (calls.length + replay.length > MAX_CROSSINGS) throw Error('EEZ retry exceeds the crossing limit');
+  return replay;
+}
+
 export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: Inspect, budget?: Partial<GasSchedule>) {
   const schedule = gasSchedule(budget);
   const calls: UnquotedCall[] = [];
   async function visit(focus: number, onEthereum: boolean): Promise<void> {
     for (;;) {
       const probe = await (onEthereum ? evm : aztec)(calls, focus);
-      const siblings = children(calls, focus);
-      if (probe.rollbacks) {
-        // An unanswered crossing can unwind its caller during discovery.
-        // The destination still sees the earlier writes in all frames open
-        // at that call. Preserve only already-exited rollback spans here.
-        // The complete replay supplies the final masks for every sibling.
-        const open = 'missing' in probe ? probe.rollbacks[siblings.length] ?? 0 : 0;
-        siblings.forEach(({ call }, i) => { call.rollback = (probe.rollbacks?.[i] ?? 0) & ~open; });
-      }
+      const rollback = applyRollbacks(calls, focus, probe);
       if ('done' in probe) {
         if (focus !== 0) throw Error('Discovery did not complete the selected crossing');
         return;
@@ -125,16 +144,9 @@ export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: I
         return;
       }
       if ('retry' in probe) {
-        const source = calls[probe.retry - 1];
-        const end = subtreeEnd(calls, probe.retry);
+        const replay = retryRows(calls, focus, probe.retry, rollback);
+        if (replay[0].fromEthereum !== onEthereum) throw Error('Invalid EEZ retry direction');
         const offset = calls.length + 1 - probe.retry;
-        const rollback = probe.rollbacks?.[siblings.length] ?? 0;
-        if (!source || source.fromEthereum !== onEthereum || source.parent !== focus || source.result === undefined ||
-            (!source.isStatic && source.success !== false && (source.rollback & ~rollback) === 0)) {
-          throw Error('Invalid EEZ retry after source rollback');
-        }
-        const replay = calls.slice(probe.retry - 1, end);
-        if (calls.length + replay.length > MAX_CROSSINGS) throw Error('EEZ retry exceeds the crossing limit');
         calls.push(...replay.map((call, i) => {
           let replayOf: number | undefined = call.replayOf ?? probe.retry + i;
           // An Ethereum retry only reuses the fork quote. Each delivery to

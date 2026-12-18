@@ -3,80 +3,24 @@ import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
-import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import { decodeFunctionData, encodeFunctionData, getAddress, keccak256, parseEventLogs, zeroHash, type Hex } from 'viem';
 import { abis } from '../../out/demo-abis.ts';
 import { checkpointWait } from '../../src/aztec.ts';
-import { registerEthereumProxy } from '../../src/aztec-discovery.ts';
-import { registerProxy } from '../../src/custom.ts';
 import { ethereum, ethereumAccounts, evmWallet } from '../../src/ethereum.ts';
 import { composeJoint, prepareJoint, publishJoint, registerRollupProxy, withRollups } from '../../src/joint.ts';
 import { ETHEREUM, jointConfig, jointLookup } from '../../src/joint-tree.ts';
 import { newId } from '../../src/operations.ts';
-import { loadArtifact } from '../../src/replies.ts';
-import { artifact, onRollup, read, stateDir } from '../../src/state.ts';
+import { onRollup, read, stateDir } from '../../src/state.ts';
+import { counter, jointCounters, mined } from './counters.ts';
 import { verifyMinedJoint } from './proofs.ts';
 
 const rpc = ethereum(), wallet = evmWallet();
-const { joint, registry, ids, publisher } = jointConfig();
+const { joint, ids, publisher } = jointConfig();
 const [a, b] = ids;
-assert.equal(ids.length, 2);
-const counter = loadArtifact('tests/multi/noir/target/eez_joint-JointCounter.json');
 const accounts = ethereumAccounts();
-async function mined(hash: Hex) {
-  const receipt = await rpc.waitForTransactionReceipt({ hash });
-  assert.equal(receipt.status, 'success');
-  return receipt;
-}
 
 await withRollups(async sessions => {
-  async function deploy(id: number) {
-    return onRollup(id, async () => {
-      const az = sessions.get(id)!;
-      const { contract } = await Contract.deploy(az.wallet, counter, [read('custom').router, az.user])
-        .send({ from: az.operator, wait: checkpointWait });
-      return { id, ...await registerProxy(az, contract.address.toString()) };
-    });
-  }
-  const apps = [await deploy(a), await deploy(b)];
-  const { contractAddress: target } = await mined(await wallet.deployContract({
-    abi: abis.JointOrigin, bytecode: artifact('JointOrigin').bytecode.object,
-  }));
-  const { contractAddress: relay } = await mined(await wallet.deployContract({
-    abi: abis.JointRelay, bytecode: artifact('JointRelay').bytecode.object, args: [apps[0].proxy, apps[1].proxy],
-  }));
-  assert.ok(target && relay);
-  const source = { address: getAddress(target), abi: abis.JointOrigin } as const;
-  const via = await onRollup(a, () => registerEthereumProxy(sessions.get(a)!, relay));
-  function local(i: number) {
-    const az = sessions.get(apps[i].id)!;
-    const app = Contract.at(AztecAddress.fromStringUnsafe(apps[i].noirApp), counter, az.wallet);
-    return { az, app, tx: { from: az.user, wait: checkpointWait } };
-  }
-  for (const [i, { id }] of apps.entries()) await onRollup(id, async () => {
-    const { app, tx } = local(i);
-    await app.methods.bind(BigInt(apps[1 - i].proxy), BigInt(relay), BigInt(target)).send(tx);
-  });
-  const connect = (i: number, proxy: Hex) => onRollup(ids[i], async () => {
-    const { app, tx } = local(i);
-    await app.methods.connect(proxy).send(tx);
-  });
-  async function state() {
-    const rows = await Promise.all(ids.map((id, i) => onRollup(id, async () => {
-      const { app, az } = local(i);
-      const [, root] = await rpc.readContract({ address: registry, abi: abis.EEZ, functionName: 'rollups', args: [BigInt(id)] });
-      const native = { address: read('deployment').native, abi: RollupAbi };
-      const number = BigInt(await az.node.getCheckpointNumber());
-      assert.equal(await rpc.readContract({ ...native, functionName: 'getPendingCheckpointNumber' }), number);
-      assert.equal(await rpc.readContract({ ...native, functionName: 'getProvenCheckpointNumber' }), number);
-      assert.equal(await rpc.readContract({ ...native, functionName: 'archiveAt', args: [number] }), root);
-      const total = (await app.methods.total().simulate({ from: az.user })).result as bigint;
-      return { root, number, total };
-    })));
-    const calls = await rpc.readContract({ ...source, functionName: 'calls' });
-    const relayed = await rpc.readContract({ address: relay!, abi: abis.JointRelay, functionName: 'calls' });
-    return { rows, calls, relayed };
-  }
+  const { apps, relay, target, source, via, deploy, connect, state } = await jointCounters(sessions);
   function request(slots: number[], amounts: bigint[], sender = accounts[3].address) {
     return { id: newId(), origin: ETHEREUM, sender, to: source.address,
       data: encodeFunctionData({ abi: source.abi, functionName: 'run',
@@ -182,7 +126,7 @@ await withRollups(async sessions => {
 
   // Only one application mutates, but the same posting pins the peer's read.
   await success(request([1, 0], [0n, 2n]), [4n, 5n], [5n, 4n]);
-  await connect(0, via.proxy);
+  await connect(0, via);
   await mined(await wallet.writeContract({ address: relay, abi: abis.JointRelay, functionName: 'setPath', args: [3] }));
   const sender = accounts[6].address, quote = 11n + BigInt.asUintN(64, BigInt(sender));
   await success(request([0], [7n], sender), [12n + quote, quote, 11n], [12n, 11n]);
