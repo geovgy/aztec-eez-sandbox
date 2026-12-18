@@ -17,7 +17,7 @@ import { discoverTree } from './call-tree.ts';
 import { withEthereumReplay } from './discovery.ts';
 import { awaitOutcome, existingOperation } from './operations.ts';
 import { bindAztecSender } from './settled-request.ts';
-import { read, save } from './state.ts';
+import { save } from './state.ts';
 import { aztecTree, loadArtifact, sourceRouter } from './replies.ts';
 
 export async function registerEthereumProxy(az: AztecSession, address: string) {
@@ -59,12 +59,6 @@ function noirFields(data: Hex) {
 
 type AztecCall = { to: Hex; data: Hex };
 
-function requireDirectAztec() {
-  if (!(read('network').customProtocolVersion >= 18)) {
-    throw Error('Composition requires a version 18 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
-  }
-}
-
 export function directCall(call: AztecCall) {
   const [selector, ...args] = noirFields(call.data);
   return FunctionCall.from({ name: call.data.slice(0, 10), to: AztecAddress.fromStringUnsafe(call.to),
@@ -73,13 +67,13 @@ export function directCall(call: AztecCall) {
 }
 
 export function composeAztec(az: AztecSession, to: string, input: Hex, operation?: Hex, sender?: Hex, gas?: Partial<GasSchedule>) {
-  requireDirectAztec();
+  requireDiscovery();
   const request = { to: noirAddress(to), data: hexBytes(input, 'outer Noir calldata') };
   return composeAztecRequest(az, request, [directCall(request)], operation, sender, gas);
 }
 
 export async function composeAztecBatch(az: AztecSession, calls: (AztecCall & { chain: 'ethereum' | 'aztec' })[], operation?: Hex, sender?: Hex, gas?: Partial<GasSchedule>) {
-  requireDirectAztec();
+  requireDiscovery();
   if (!calls.length || calls.length > APP_MAX_CALLS) throw Error(`Expected one to ${APP_MAX_CALLS} calls`);
   const router = await sourceRouter(az);
   const proxySelector = await FunctionSelector.fromSignature('call_ethereum(u32,[Field;17])');

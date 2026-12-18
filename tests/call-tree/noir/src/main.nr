@@ -421,6 +421,7 @@ pub contract TreeCounter {
     fn eez_receive(sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         assert((self.msg_sender() == self.storage.router.read()) & (sender == self.storage.ethereum.read()),
             "unexpected EEZ caller");
+        if selector == 0xcf3e507b { avm::revert([0x45455a08].concat(args)); }
         if selector == 0x94ba9056 { args } else { self.internal.handle(selector, args) }
     }
 

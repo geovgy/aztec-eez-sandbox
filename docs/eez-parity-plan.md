@@ -1,6 +1,6 @@
 # EEZ sandbox parity plan
 
-The v18 sandbox supports public, zero-value nested calls between Ethereum and Aztec. The default profile runs one Aztec rollup, a local ECDSA attester, Aztec’s development verifier and an Anvil builder. The two-node and native-proof profiles are opt-in. The optional ETH adapter remains outside this implementation. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
+The v19 sandbox supports public, zero-value nested calls between Ethereum and Aztec. The default profile runs one Aztec rollup, a local ECDSA attester, Aztec’s development verifier and an Anvil builder. The two-node and native-proof profiles are opt-in. The optional ETH adapter remains outside this implementation. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
 
 ## Implementation order
 
@@ -65,6 +65,8 @@ Verify zero and nonzero caps, shortages, and a static lookup whose candidate sca
 
 ## P2. Cross-chain token composability
 
+The [wire test](../tests/parity/test.ts) uses the pinned [Bridge](../lib/eez-core-protocol/src/periphery/Bridge.sol) and a [Noir counterpart](../tests/parity/noir/src/main.nr). It locks ERC-20 funds, credits a wrapped balance and releases the original funds on redemption. Both directions pass the original 384-byte `receiveTokens` arguments.
+
 Build on [`make swap-demo`](../README.md#swap-private-aztec-tokens-on-anvil). The demo already combines an Aztec token burn, an Ethereum ERC-20 swap and an Aztec mint in one settlement. Shielding and unshielding happen separately.
 
 1. Generalize the [Noir swap app](../examples/swap/noir/src/main.nr) and [Ethereum vault](../contracts/examples/SwapVault.sol) to support token operations initiated from either chain. Keep EEZ call value at zero and pass token identities and amounts as application arguments.
@@ -92,7 +94,7 @@ The native joint test exercised two real Aztec epoch proofs and two local EEZ at
 
 ## Capacity and conformance across milestones
 
-The sandbox allows up to 16 crossings. Each crossing allows up to 256 bytes of arguments after the selector and up to 256 bytes of return data. The JSON list also caps the number of outer calls at five. The target scenarios fit these per-call limits. The reply table is also subject to a 63-write budget. [Boundary tests](../tests/parity/bounds.ts) cover 16 and 17 crossings, 256 and 257 bytes, 5 and 6 outer calls, and 63 and 64 writes. These limits cannot always be reached simultaneously. [Sandbox wire format](../README.md#cross-chain-static-reads) · [JSON request limits](../src/compose-file.ts)
+The sandbox allows up to 16 crossings. Each crossing allows up to 496 bytes of arguments after the selector and up to 496 bytes of return or revert data. The JSON list also caps the number of outer calls at five. The target scenarios fit these per-call limits. The reply table is also subject to a 63-write budget. [Boundary tests](../tests/parity/bounds.ts) cover 16 and 17 crossings, the format change at 257 bytes, the 496-byte limit, 5 and 6 outer calls, and 63 and 64 writes. These limits cannot always be reached simultaneously. [Sandbox wire format](../README.md#cross-chain-static-reads) · [JSON request limits](../src/compose-file.ts)
 
 1. Close the [baseline](#conformance-baseline) fixture gaps, starting with mixed and nested rollback groups. Add gas-budget boundaries in P1 and token balance checks in P2.
 2. Automate comparison of caller roles, call order, amounts, return or revert bytes, and balance changes for equivalent fixtures. Compare root transitions against each chain's own state commitments rather than comparing EVM roots to Aztec archives.

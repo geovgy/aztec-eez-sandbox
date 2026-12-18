@@ -30,16 +30,31 @@ contract TreeCounter is ITreeCounter {
         return ITreeCounter(peer).echo(input);
     }
 
+    function echoPayload(bytes calldata payload, bool fail) external {
+        (bool ok, bytes memory result) = peer.call(abi.encodePacked(fail ? bytes4(0xcf3e507b) : this.echo.selector, payload));
+        require(ok != fail && keccak256(result) == keccak256(payload), "wide response changed");
+    }
+
+    // Reflect every byte after the selector without adding ABI offsets.
+    function echoRaw() external pure {
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            let size := sub(calldatasize(), 4)
+            calldatacopy(ptr, 4, size)
+            return(ptr, size)
+        }
+    }
+
     function longArgument() external {
-        (bool ok,) = peer.call(new bytes(261));
+        (bool ok,) = peer.call(new bytes(501));
         require(ok);
     }
 
     function longOutput(bool fail) external pure {
         assembly ("memory-safe") {
             let ptr := mload(0x40)
-            if fail { revert(ptr, 257) }
-            return(ptr, 257)
+            if fail { revert(ptr, 497) }
+            return(ptr, 497)
         }
     }
 

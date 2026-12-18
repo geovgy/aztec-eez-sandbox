@@ -13,6 +13,7 @@ import { artifact, has, read, root, save, rollupId } from './state.ts';
 import { awaitOutcome, existingOperation, newId } from './operations.ts';
 import { withEthereumReplay, type OuterCall } from './discovery.ts';
 import { gasOptions, treeGasOptions, deliveryGas, type DeliveryGas } from './gas.ts';
+import { CUSTOM_PROTOCOL_VERSION } from './limits.ts';
 import { discoverTree } from './call-tree.ts';
 import { routeCallback, type CustomIdentity } from './settled-request.ts';
 import { callFields, hexBytes, noirAddress, pack, pair, type Route, senderAddress, unpack, virtualAddress } from './custom-codec.ts';
@@ -102,8 +103,8 @@ export async function registerProxy(az: AztecSession, noir: string) {
 }
 
 export function requireDiscovery() {
-  if (read('network').customProtocolVersion !== 18) {
-    throw Error('EEZ routes require a version 18 sandbox. Start a fresh network with make network-down eez-up');
+  if (read('network').customProtocolVersion !== CUSTOM_PROTOCOL_VERSION) {
+    throw Error(`EEZ routes require a version ${CUSTOM_PROTOCOL_VERSION} sandbox. Start a fresh network with make network-down eez-up`);
   }
 }
 

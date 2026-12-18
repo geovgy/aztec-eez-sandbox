@@ -4,20 +4,42 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { poseidon2Hash } from '@aztec-labs/foundation/crypto/poseidon';
 import { zeroAddress, zeroHash, type Hex } from 'viem';
-import { pack, unpack, callFields } from '../../src/custom-codec.ts';
+import { pack, unpack, callFields, matchesRouterLog } from '../../src/custom-codec.ts';
 import { readComposeFile } from '../../src/compose-file.ts';
 import { deliveryGas, gasAt, gasOptions, gasSchedule, matchesSchedule, matchesTreeGas, treeGasOptions } from '../../src/gas.ts';
 import { program } from '../../src/replies.ts';
 import { discoverTree, type TreeCall } from '../../src/call-tree.ts';
 
-for (const size of [0, 1, 15, 16, 17, 255, 256]) {
-  const bytes = ('0x' + 'ff'.repeat(size)) as Hex;
-  assert.equal(unpack(pack(bytes)), bytes);
+for (let size = 0; size <= 496; ++size) {
+  const bytes = ('0x' + Array.from({ length: size }, (_, i) => ((255 - i) & 255).toString(16).padStart(2, '0')).join('')) as Hex;
+  const packed = pack(bytes);
+  assert.equal(packed.length, 17);
+  assert.equal(unpack(packed), bytes);
   assert.equal(unpack(callFields(('0x12345678' + bytes.slice(2)) as Hex).args), bytes);
+  const width = size <= 256 ? 16 : 31;
+  if (size >= width) assert.equal(packed[1], BigInt(bytes.slice(0, width * 2 + 2)));
+  if (size < 16 * width) {
+    const noncanonical = [...packed];
+    noncanonical[16] |= 1n;
+    assert.throws(() => unpack(noncanonical), /padding/);
+  }
+  packed[1] = 1n << BigInt(8 * width);
+  assert.throws(() => unpack(packed), /chunk/);
 }
-assert.throws(() => pack(('0x' + '00'.repeat(257)) as Hex), /256 bytes/);
-assert.throws(() => callFields(('0x' + '00'.repeat(261)) as Hex), /256 bytes/);
+assert.throws(() => pack(('0x' + '00'.repeat(497)) as Hex), /496 bytes/);
+assert.throws(() => callFields(('0x' + '00'.repeat(501)) as Hex), /496 bytes/);
+assert.throws(() => unpack([497n, ...Array(16).fill(0n)]), /length/);
 assert.throws(() => unpack([1n, 1n, ...Array(15).fill(0n)]), /padding/);
+assert.equal(unpack([496n, ...Array(16).fill((1n << 248n) - 1n)]), '0x' + 'ff'.repeat(496));
+const wideResult = ('0x' + 'ee'.repeat(496)) as Hex;
+const wideRoute = { noirApp: zeroHash, evmApp: zeroAddress, data: ('0x01020304' + 'ff'.repeat(384)) as Hex,
+  gas: deliveryGas(), result: wideResult };
+const wideFields = [0n, 0n, 0x01020304n, ...callFields(wideRoute.data).args, ...pack(wideResult)];
+assert.ok(matchesRouterLog(wideFields, wideRoute, false));
+assert.ok(matchesRouterLog([...wideFields, 0n, 0n], wideRoute, true));
+wideFields[wideFields.length - 1] ^= 1n;
+assert.ok(!matchesRouterLog(wideFields, wideRoute, false));
+console.log('PASS every length 0..496, canonical short and wide packing, padding, full-width limbs and route logs');
 assert.deepEqual(gasOptions({ ethereum: 0 }), {});
 assert.equal(deliveryGas({ ethereum: 0xffffffff }).ethereum, 0xffffffff);
 for (const invalid of [-1, 1.5, NaN, 2 ** 32, true, '100', null]) {

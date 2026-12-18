@@ -184,7 +184,7 @@ contract LocalComposer is LocalRoutes {
 
     function validateRoute(Route calldata route) internal view {
         require(registered[route.noirApp][route.evmApp], InvalidRegistration());
-        require(route.data.length >= 4 && route.data.length <= 260 && route.result.length <= 256, InvalidRoute());
+        require(route.data.length >= 4 && route.data.length <= 4 + MAX_PAYLOAD && route.result.length <= MAX_PAYLOAD, InvalidRoute());
     }
 
     function proofDigest(Operation calldata op) external view returns (bytes32) {

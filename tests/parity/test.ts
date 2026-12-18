@@ -4,11 +4,12 @@ import { join } from 'node:path';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { MAX_TOTAL_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX } from '@aztec-labs/constants';
 import { ExecutionPayload, TxHash } from '@aztec-labs/stdlib/tx';
-import { type Abi, type Address, type Hex, encodeErrorResult, encodeFunctionData, parseAbi, parseEventLogs, toHex } from 'viem';
+import { type Abi, type Address, type Hex, encodeErrorResult, encodeFunctionData, erc20Abi, parseAbi, parseEventLogs, toHex } from 'viem';
 import { avmFrames, verifyAztecTrace, type AvmFrame } from '../../src/avm-trace.ts';
 import { aztec, checkpointWait } from '../../src/aztec.ts';
 import { directCall, composeAztec, composeAztecBatch, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
-import { compose, quoteEthereum, registerProxy } from '../../src/custom.ts';
+import { compose, customCall, quoteEthereum, registerPair, registerProxy } from '../../src/custom.ts';
+import { callFields, virtualAddress } from '../../src/custom-codec.ts';
 import { composeFile, readComposeFile } from '../../src/compose-file.ts';
 import { ethereum, ethereumAccounts, evmWallet, nativeABI } from '../../src/ethereum.ts';
 import { aztecTree, loadArtifact } from '../../src/replies.ts';
@@ -301,6 +302,60 @@ async function gasBands() {
   console.log('PASS identical upstream static calls at 200k and 600k distinguish both gas bands without callbacks');
 }
 
+async function bridgeTokens() {
+  const amount = 47n;
+  const owner = ethereumAccounts()[1];
+  const rid = BigInt(d.rollupId);
+  const implementation = await deploy('Bridge', 'Bridge');
+  const initialize = encodeFunctionData({ abi: implementation.abi, functionName: 'initialize', args: [wallet.account.address] });
+  const { address } = await deploy('TransparentUpgradeableProxy', 'TransparentUpgradeableProxy',
+    [implementation.address, wallet.account.address, initialize]);
+  const bridge = { address, abi: implementation.abi };
+  const asset = await deploy('SwapVault', 'SwapAsset', ['EEZ Demo Token', 'EBT', 1000n]);
+  const { proxy } = await registerEthereumProxy(az, address);
+  const artifact = loadArtifact('tests/parity/noir/target/eez_bridge_fixture-BridgeReceipt.json');
+  const { contract: receipt } = await Contract.deploy(az.wallet, artifact, [
+    read('custom').router, BigInt(address), proxy, BigInt(asset.address), BigInt(owner.address), az.alternate, rid,
+  ]).send({ from: az.operator, wait: checkpointWait });
+  const to = receipt.address.toString();
+  await registerProxy(az, to);
+  await mined(await wallet.writeContract({ ...bridge, functionName: 'initializeBridge', args: [d.registry, virtualAddress(to), 0n] }));
+  await mined(await wallet.writeContract({ ...bridge, functionName: 'setAcceptedSourceRollupId', args: [rid] }));
+  const token = { address: asset.address, abi: erc20Abi };
+  await mined(await wallet.writeContract({ ...token, functionName: 'transfer', args: [owner.address, amount] }));
+  await mined(await wallet.writeContract({ ...token, functionName: 'approve', account: owner, args: [address, amount] }));
+  const balances = async () => [
+    await rpc.readContract({ ...token, functionName: 'balanceOf', args: [owner.address] }),
+    await rpc.readContract({ ...token, functionName: 'balanceOf', args: [address] }),
+    BigInt((await receipt.methods.balance().simulate({ from: az.user })).result),
+  ];
+  const decimals = await rpc.readContract({ ...token, functionName: 'decimals' });
+  assert.equal(decimals, 0);
+  const send = (recipient: Address, id?: Hex) => compose(az, { to: address, data: encodeFunctionData({ abi: bridge.abi,
+    functionName: 'bridgeTokens', args: [asset.address, amount, rid, recipient] }) }, id, owner.address);
+  const payload = (source: bigint, symbol = 'EBT') => encodeFunctionData({ abi: bridge.abi,
+    functionName: 'receiveTokens', args: [asset.address, 0n, owner.address, amount, 'EEZ Demo Token', symbol, decimals, source] });
+  assert.equal((payload(0n).length - 10) / 2, 384);
+  await assert.rejects(send(wallet.account.address), /Outer call reverted/);
+  assert.deepEqual(await balances(), [amount, 0n, 0n]);
+  const deposit = await send(owner.address);
+  assert.equal(deposit.status, 'settled');
+  assert.equal((await verifyCheckpoint(deposit.ethereumTx))[0].data, payload(0n));
+  assert.deepEqual(await balances(), [0n, amount, amount]);
+  assert.deepEqual(await send(owner.address, deposit.id), deposit);
+  const redeem = async (symbol: string, sender = az.alternate, id?: Hex) => composeAztec(az, to,
+    await noirCalldata('redeem([Field;17])', callFields(payload(rid, symbol)).args.map(String)), id, sender.toString());
+  await assert.rejects(redeem('EBT', az.user), /wrong owner/);
+  await assert.rejects(redeem('BAD'), /expected EBT/);
+  assert.deepEqual(await balances(), [0n, amount, amount]);
+  const release = await redeem('EBT');
+  assert.equal(release.status, 'settled');
+  assert.equal((await verifyCheckpoint(release.ethereumTx))[0].data, payload(rid));
+  assert.deepEqual(await redeem('EBT', az.alternate, release.id), release);
+  assert.deepEqual(await balances(), [amount, 0n, 0n]);
+  console.log('PASS pinned Bridge through its proxy, 384-byte token metadata, lock, wrapped balance, authenticated release and replay');
+}
+
 async function capacity() {
   const owner = ethereumAccounts()[1];
   const { address } = await deploy('TreeCounter', 'TreeCounter', [owner.address]);
@@ -312,6 +367,43 @@ async function capacity() {
     args: [[full, full, full, full, full, full, full, full]] }) }, undefined, owner.address);
   assert.equal(echo.status, 'settled');
   assert.deepEqual(echo.results, ['0x' + 'ff'.repeat(256)]);
+  for (const [length, fail] of [[257, false], [496, false], [496, true]] as const) {
+    const payload = ('0x' + 'f1'.repeat(length)) as Hex;
+    const wide = await compose(az, { to: address, data: encodeFunctionData({ abi, functionName: 'echoPayload',
+      args: [payload, fail] }) }, undefined, owner.address);
+    assert.equal(wide.status, 'settled');
+    assert.deepEqual(wide.results, [payload]);
+    const tx = await rpc.getTransaction({ hash: wide.ethereumTx });
+    const row = findBundlePost(tx.to, tx.input)!.args[4][0];
+    assert.equal(row.success, !fail);
+    assert.equal(row.data.slice(10), payload.slice(2));
+    assert.equal(row.result, payload);
+  }
+  console.log('PASS original 256 and wide 257–496 byte arguments, exact return and caught revert bytes');
+  const noirApp = app.address.toString();
+  await registerPair(az, noirApp, address);
+  const explicit = (bytes: number) => {
+    const payload = ('0x' + 'c8'.repeat(bytes)) as Hex;
+    return { direction: 'ethereum-to-aztec' as const, noirApp, evmApp: address,
+      data: ('0x94ba9056' + payload.slice(2)) as Hex,
+      callback: encodeFunctionData({ abi, functionName: 'echoPayload', args: [payload, false] }) };
+  };
+  const registered = await customCall(az, explicit(496));
+  assert.equal(registered.status, 'settled');
+  assert.equal(registered.result, '0x' + 'c8'.repeat(496));
+  const batch = await customCall(az, { calls: [explicit(384), explicit(496)] });
+  assert.equal(batch.status, 'settled');
+  assert.deepEqual(batch.results, [384, 496].map(n => '0x' + 'c8'.repeat(n)));
+  console.log('PASS wide registered calls, signed settlement and ordered batch');
+  const raw = ('0x' + 'ff'.repeat(496)) as Hex;
+  const rawCall = (encodeFunctionData({ abi, functionName: 'echoRaw' }) + raw.slice(2)) as Hex;
+  const outbound = await composeAztecBatch(az, [{ chain: 'ethereum', to: address, data: rawCall }]);
+  assert.equal(outbound.status, 'settled');
+  assert.deepEqual(outbound.results, [raw]);
+  const [delivered] = await verifyCheckpoint(outbound.ethereumTx);
+  assert.equal(delivered.data, rawCall);
+  assert.equal(delivered.result, raw);
+  console.log('PASS Aztec-origin 496-byte all-ones arguments and response via the Ethereum proxy');
   const many = (count: number) => compose(az, { to: address,
     data: encodeFunctionData({ abi, functionName: 'readMany', args: [count] }) }, undefined, owner.address);
   const atLimit = await many(16);
@@ -343,16 +435,16 @@ async function capacity() {
   await assert.rejects(fill(true, 6), { message: /Outer call reverted in discovery/, cause: overflow });
   await assert.rejects(fill(false, 7), /64 public writes.*63/);
   await assert.rejects(compose(az, { to: address, data: encodeFunctionData({ abi,
-    functionName: 'longArgument' }) }, undefined, owner.address), /256 bytes/);
+    functionName: 'longArgument' }) }, undefined, owner.address), /496 bytes/);
   for (const fail of [false, true]) {
     await assert.rejects(composeAztecBatch(az, [{ chain: 'ethereum', to: address,
-      data: encodeFunctionData({ abi, functionName: 'longOutput', args: [fail] }) }]), /256 bytes/);
+      data: encodeFunctionData({ abi, functionName: 'longOutput', args: [fail] }) }]), /496 bytes/);
   }
   assert.equal(BigInt((await app.methods.ticks().simulate({ from: az.user })).result), 1n);
   assert.equal(await az.node.getCheckpointNumber(), checkpoint);
   await assert.rejects(many(17), /exceeds 16 crossings/);
   assert.equal(await rpc.getBlockNumber({ cacheTime: 0 }), block);
-  console.log('PASS 256-byte arguments and result, 16 crossings, rejected 17th before publication');
+  console.log('PASS 497-byte arguments, returns and reverts rejected, 16 crossings accepted, 17th rejected before publication');
 }
 
 async function burn() {
@@ -375,6 +467,7 @@ async function burn() {
 
 try {
   const only = process.argv[2];
+  if (!only || only === 'bridge') await bridgeTokens();
   if (!only || only === 'bands') await gasBands();
   if (!only || only === 'observed') await observedGas();
   if (!only || only === 'capacity') await capacity();

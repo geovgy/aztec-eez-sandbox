@@ -1,5 +1,7 @@
 use aztec::macros::aztec;
 
+pub mod buffer;
+
 #[aztec]
 pub contract EthereumProxy {
     use eez_discovery::SourceRouter;

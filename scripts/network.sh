@@ -48,8 +48,9 @@ done
 if [[ ! -s "$run_dir/active/network.json" ]]; then echo 'Node has not reached readiness; see network.log' >&2; exit 1; fi
 node --input-type=module -e '
   import { read } from "./src/state.ts";
+  import { CUSTOM_PROTOCOL_VERSION } from "./src/limits.ts";
   const n = read("network");
-  if (n.customProtocolVersion !== 18 || n.proofMode !== (process.env.EEZ_PROOF_MODE ?? "mock")) {
+  if (n.customProtocolVersion !== CUSTOM_PROTOCOL_VERSION || n.proofMode !== (process.env.EEZ_PROOF_MODE ?? "mock")) {
     throw Error("Incompatible active network or proof mode. Run make network-down before restarting.");
   }
 '

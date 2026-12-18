@@ -15,6 +15,7 @@ import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import { createPublicClient, http, keccak256 } from 'viem';
 import { epochDomain, honkCodeHash } from './epoch-verifier.ts';
 import { nativeConfig, proofMode, proofWindow } from './proof-config.ts';
+import { CUSTOM_PROTOCOL_VERSION } from './limits.ts';
 import { group, save } from './state.ts';
 
 const count = process.env.EEZ_ROLLUPS ?? '1';
@@ -85,7 +86,7 @@ try {
     await once(peer, 'message');
   }
   save('network', {
-    customProtocolVersion: 18,
+    customProtocolVersion: CUSTOM_PROTOCOL_VERSION,
     highGas: process.env.EEZ_HIGH_GAS === '1',
     sameBlockMockProof: mode !== 'native',
     serialProver: mode !== 'mock' && process.env.EEZ_SERIAL_PROVER === '1',

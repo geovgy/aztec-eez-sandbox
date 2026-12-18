@@ -17,6 +17,8 @@ interface ILocalRoutes {
 }
 
 abstract contract LocalRoutes {
+    // The selector is separate from the 16 x 31-byte AVM argument buffer.
+    uint256 internal constant MAX_PAYLOAD = 16 * 31;
     uint64 public immutable rid;
     constructor(uint64 rollupId) { rid = rollupId; }
 
@@ -115,7 +117,7 @@ contract LocalBatchBuilder is LocalRoutes {
         uint256 writes;
         for (uint256 i; i < n; i++) {
             Route calldata route = calls[i].route;
-            require(route.data.length >= 4 && route.data.length <= 260 && route.result.length <= 256, "invalid EEZ payload");
+            require(route.data.length >= 4 && route.data.length <= 4 + MAX_PAYLOAD && route.result.length <= MAX_PAYLOAD, "invalid EEZ payload");
             if (outer == bytes32(0)) require(composer.registered(route.noirApp, route.evmApp), "pair not registered");
             else {
                 require(i == 0 || route.callback.length == 0, "invalid discovered call");
@@ -259,7 +261,7 @@ contract LocalBatchBuilder is LocalRoutes {
             TreeCall calldata c = calls[i];
             while (parent != 0 && parent != c.parent) parent = calls[parent - 1].parent;
             require(parent == c.parent && c.noirApp != 0 && (c.fromEthereum || c.evmApp.code.length != 0) &&
-                c.data.length >= 4 && c.data.length <= 260 && c.result.length <= 256 &&
+                c.data.length >= 4 && c.data.length <= 4 + MAX_PAYLOAD && c.result.length <= MAX_PAYLOAD &&
                 c.rollback < 1 << 31 && (!c.fromEthereum || c.callGas == 0), "invalid EEZ call row");
             if (parent == 0) {
                 require(c.fromEthereum == op.fromEthereum, "incorrect root direction");

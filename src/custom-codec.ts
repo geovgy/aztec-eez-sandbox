@@ -1,4 +1,5 @@
 import { type Address, getAddress, type Hex, isAddress, keccak256, slice } from 'viem';
+import { MAX_PAYLOAD_BYTES } from './limits.ts';
 import type { DeliveryGas } from './gas.ts';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 
@@ -53,27 +54,33 @@ export function pair(noir: unknown, evm: unknown) {
   return { noirApp, evmApp: getAddress(evm) };
 }
 
-// The fixed-size Noir ABI buffer represents up to 256 bytes without converting
-// EVM words to field elements modulo Fr. The final chunk is right-padded.
+// Short buffers preserve the two-limb EVM word layout. Above 256 bytes
+// use Aztec's 31-byte big-endian packing. Both encodings occupy 17 fields,
+// preserve every bit, and have exactly one canonical form per length.
+function chunkBytes(size: number) { return size <= 256 ? 16 : 31; }
+
 export function pack(bytes: Hex): bigint[] {
   const size = (bytes.length - 2) / 2;
-  if (size > 256) throw Error('EEZ buffer exceeds 256 bytes');
-  const padded = bytes.slice(2).padEnd(512, '0');
+  if (size > MAX_PAYLOAD_BYTES) throw Error(`EEZ buffer exceeds ${MAX_PAYLOAD_BYTES} bytes`);
+  const digits = 2 * chunkBytes(size);
+  const padded = hexBytes(bytes, 'EEZ buffer').slice(2).padEnd(16 * digits, '0');
   return [
     BigInt(size),
-    ...Array.from({ length: 16 }, (_, i) => BigInt('0x' + padded.slice(32 * i, 32 * (i + 1)))),
+    ...Array.from({ length: 16 }, (_, i) => BigInt('0x' + padded.slice(digits * i, digits * (i + 1)))),
   ];
 }
 
 export function unpack(fields: readonly bigint[]): Hex {
-  if (fields.length !== 17 || fields[0] < 0n || fields[0] > 256n) {
+  if (fields.length !== 17 || fields[0] < 0n || fields[0] > MAX_PAYLOAD_BYTES) {
     throw Error('Invalid length in Noir EEZ buffer');
   }
+  const size = Number(fields[0]), width = chunkBytes(size);
+  const max = 1n << BigInt(8 * width);
   const hex = fields.slice(1).map((word) => {
-    if (word < 0n || word >= 1n << 128n) throw Error('Invalid chunk in Noir EEZ buffer');
-    return word.toString(16).padStart(32, '0');
+    if (word < 0n || word >= max) throw Error('Invalid chunk in Noir EEZ buffer');
+    return word.toString(16).padStart(width * 2, '0');
   }).join('');
-  const end = Number(fields[0]) * 2;
+  const end = size * 2;
   if (/[^0]/.test(hex.slice(end))) throw Error('Nonzero padding in Noir EEZ buffer');
   return ('0x' + hex.slice(0, end)) as Hex;
 }

@@ -34,7 +34,7 @@ const contracts = {
   BatchChecks: ['consume', 'bump', 'lastSender', 'check', 'value'],
   JointRelay: ['setBias', 'calls', 'bias', 'bump', 'setPath', 'helper'],
   JointHelper: ['calls'],
-  TreeCounter: ['longArgument', 'longOutput', 'largeOuter', 'fillSlots', 'echo', 'readMany', 'bind', 'step', 'peek', 'ticks', 'readChain', 'bump', 'catchFailure', 'repeatFailure', 'catchReadFailure', 'staticRateChanges', 'staticRateRetry', 'startAztecNestedRates', 'forceRollback', 'forceIdenticalRetry', 'Rejected'],
+  TreeCounter: ['longArgument', 'longOutput', 'largeOuter', 'fillSlots', 'echo', 'echoPayload', 'echoRaw', 'readMany', 'bind', 'step', 'peek', 'ticks', 'readChain', 'bump', 'catchFailure', 'repeatFailure', 'catchReadFailure', 'staticRateChanges', 'staticRateRetry', 'startAztecNestedRates', 'forceRollback', 'forceIdenticalRetry', 'Rejected'],
   SwapVault: ['tokenA', 'tokenB', 'pool', 'bindProxy', 'swap', 'deposit', 'retryDeposit', 'release', 'backing', 'Deposited', 'Released'],
   SwapPool: ['quote', 'swap'],
 };

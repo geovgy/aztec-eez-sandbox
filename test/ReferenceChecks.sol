@@ -3,6 +3,8 @@ pragma solidity 0.8.34;
 
 import {LocalBatchBuilder, LocalRoutes} from "../contracts/LocalBatchBuilder.sol";
 import {CallPatternActor as Actor} from "eez/test/mocks/CallPatternContracts.sol";
+import {Bridge} from "eez/src/periphery/Bridge.sol";
+import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {GasSensitiveStaticRead} from "eez/test/EEZExpressiveness.t.sol";
 import {GasBurner} from "eez/script/e2e/scenarios/multi_call/L1_to_L2/gas-burn-multi/E2EGasBurnMulti.s.sol";
 import {StaticReadThenRollbackWriteL2Actions} from "eez/script/e2e/scenarios/static/L2_to_L1/staticReadThenRollbackWriteL2/E2EStaticReadThenRollbackWriteL2.s.sol";

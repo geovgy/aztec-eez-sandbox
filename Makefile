@@ -124,6 +124,7 @@ test-parity: build
 	"$(FORGE_BIN)" test -j 1 --match-path test/Gas.t.sol
 	node tests/parity/bounds.ts
 	cd tests/call-tree/noir && aztec compile
+	cd tests/parity/noir && aztec compile
 	@set -eu; mkdir -p .state; EEZ_RUN_DIR=$$(mktemp -d "$(CURDIR)/.state/parity-XXXXXX"); export EEZ_RUN_DIR EEZ_HIGH_GAS=1; \
 	  trap 'bash scripts/network.sh down' EXIT; \
 	  $(MAKE) eez-up; \

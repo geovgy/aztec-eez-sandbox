@@ -95,11 +95,14 @@ pub contract SourceRouter {
                     assert((rows[parent - 1][3] == 0) | (row[3] == 1), "mutable child of static call");
                 }
                 let length = row[10] as u32;
-                assert(length <= 256, "invalid EEZ buffer");
+                // The nine-bit length selects either the original two
+                // limbs per ABI word or 31 bytes per field for wide buffers.
+                assert((length as Field == row[10]) & (length <= 496), "invalid EEZ buffer");
+                let width = if length <= 256 { 16 } else { 31 };
                 let base = index * WIDTH;
                 let mut present: u128 = 0;
                 for j in 0..16 {
-                    if j * 16 >= length { break; }
+                    if j * width >= length { break; }
                     if row[j + 11] != 0 {
                         present = present | ((1 as u128) << (j as u128));
                         self.storage.rows.at(base + j + 3).write(row[j + 11]);
