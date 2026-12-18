@@ -38,7 +38,7 @@ For each accepted non-mock proof block, the builder writes `active/publication-<
 
 Run `make test-native-timing` on the target prover host with the default budget to test the single-slot requirement. It reports the run directory. A slow host can hit the cutoff during the deployment checkpoint, before any application request is sent. Use a longer private budget to measure the full interval in that case.
 
-For a clean Linux runner, choose **Local composer** in GitHub Actions and start a manual run. Select `strict` under `native_timing` for the 72-second check, or `measure` for a 20-minute preparation and publication budget per checkpoint. A measured run reports `withinSlot` for each accepted block. Choose an x64 or Arm64 Linux runner. The small-host option selects the legacy MSM implementation in bb. Clearing it uses the native binary's default. The standard runner can still run out of time or memory. The default `off` runs the ordinary test suites.
+For a clean Linux runner, choose **Local composer** in GitHub Actions and start a manual run. Select `strict` under `native_timing` for the 72-second check, or `measure` for a 20-minute preparation and publication budget per checkpoint. A measured run reports `withinSlot` for each accepted block. Choose an x64 or Arm64 Linux runner. The small-host option selects the legacy MSM implementation in bb. Clearing it uses the native binary's default. The standard runner can still run out of time or memory. For longer native verification, `single` runs the two directions, rejection and recovery suite with a 20-minute checkpoint budget. The `joint` option runs the nested two-rollup settlement and recovery suite with a serial prover and a 40-minute budget for each checkpoint. The default `off` runs the ordinary test suites. A passing extended run does not establish that a checkpoint met the single-slot target.
 
 The opt-in native setup downloads the Linux x64 or arm64 [AVM prover and Noir executor](../scripts/prover-tools.sh) with pinned SHA-256 checks. To reuse installed tools, set `BB_BINARY_PATH` to an AVM-enabled v6.0.0 binary and `NOIR_EXECUTE_BINARY_PATH` to noir-execute 1.0.0-rc.3. The ordinary wallet build of bb lacks AVM proving. Allow disk for the proving data and CRS. See [Aztec’s prover hardware guidance](https://docs.aztec.network/operate/operators/concepts/hardware).
 
@@ -111,6 +111,10 @@ A second trial used a standard GitHub-hosted Linux x64 runner with four CPUs and
 | Ethereum → Aztec | 16 | 303,563 ms | 731 ms | 304,294 ms | No |
 
 The application’s public transaction base, block root, checkpoint root and epoch root must run in order. On that runner those proofs took 74,160 ms, 12,026 ms, 64,934 ms and 112,382 ms respectively.
+
+The [four-CPU Arm64 run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50391958680) used the same budget and legacy MSM setting. It took 269,550 ms for deployment and 229,246 ms for the application. The final root proofs alone took 98,820 ms and 83,450 ms. The runner also checked that a native sequencer rejected a separate simulated proof with matching public inputs.
+
+The two-vCPU VM also ran both checkpoints through one dedicated local broker agent. Preparation took 643,129 ms and 777,336 ms. Inclusion took 2,070 ms and 401 ms. Both proofs verified with the pinned keys and both one-bit mutations failed verification. Other tests shared the VM during this run, so these times document functionality and missed deadlines only.
 
 ### Earlier joint and full single-rollup runs
 

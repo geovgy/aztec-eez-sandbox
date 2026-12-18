@@ -5,10 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       native_timing:
-        description: Native timing trial (replaces the usual suites for this manual run)
+        description: Native test (replaces the usual suites for this manual run)
         type: choice
         default: 'off'
-        options: ['off', 'strict', 'measure']
+        options: ['off', 'strict', 'measure', 'single', 'joint']
       prover_host:
         description: Linux runner for the native trial
         type: choice
@@ -137,9 +137,10 @@ jobs:
   native-timing:
     if: github.event_name == 'workflow_dispatch' && inputs.native_timing != 'off'
     runs-on: ${{ inputs.prover_host == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 55
+    timeout-minutes: ${{ (inputs.native_timing == 'single' || inputs.native_timing == 'joint') && 340 || 55 }}
     env:
-      EEZ_PROOF_WINDOW_MS: ${{ inputs.native_timing == 'strict' && '72000' || '1200000' }}
+      NATIVE_SUITE: ${{ inputs.native_timing }}
+      EEZ_PROOF_WINDOW_MS: ${{ inputs.native_timing == 'strict' && '72000' || inputs.native_timing == 'joint' && '2400000' || '1200000' }}
       LOG_LEVEL: info
       USE_LEGACY_MSM: ${{ inputs.legacy_msm }}
     steps:
@@ -153,7 +154,12 @@ jobs:
           nproc
           free -h
           if [[ "$USE_LEGACY_MSM" == true ]]; then export BB_MSM_LEGACY=1; fi
-          make test-native-timing
+          case "$NATIVE_SUITE" in
+            strict|measure) make test-native-timing ;;
+            single) make test-native ;;
+            joint) EEZ_SERIAL_PROVER=1 make test-native-joint ;;
+            *) exit 1 ;;
+          esac
       - name: Check native rejection of simulated worker output
         run: EEZ_PROOF_MODE=native make test-prover-broker
       - name: Report the total and inclusion times
@@ -162,9 +168,9 @@ jobs:
         run: |
           shopt -s nullglob
           echo "Checkpoint budget $EEZ_PROOF_WINDOW_MS ms" >> "$GITHUB_STEP_SUMMARY"
-          for log in .state/native-*/active/network.log; do
+          for log in .state/{native,multi}-*/active/{network,peer/network}.log; do
             grep -E 'Generated proof for|EEZ rejected unpublished|Error running operation' "$log" | cut -c1-200 || true
           done
-          for file in .state/native-*/active/{publication,rejected}-*.json; do
+          for file in .state/{native,multi}-*/active/{publication,rejected}-*.json .state/multi-*/active/peer/rejected-*.json; do
             jq -c '{block,preparationMs,inclusionMs,totalMs,withinSlot,reason}' "$file" | tee -a "$GITHUB_STEP_SUMMARY"
           done
