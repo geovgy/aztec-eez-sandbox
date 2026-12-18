@@ -47,6 +47,9 @@ export async function readCommittedHead<T>(readHead: () => Promise<T>) {
 }
 
 export class PublicationUncertain extends Error {}
+// Only escapes candidateBlock when the finally clause has successfully
+// reconciled the journal. A failed reconciliation throws PublicationUncertain.
+export class CandidateRejected extends Error {}
 
 export async function recoverCandidate() {
   const c: Candidate | undefined = shared(() => has(journal) ? read(journal) : undefined);
@@ -121,7 +124,7 @@ export async function candidateBlock<T>(run: (block: {
     record(c);
     return result;
   } catch (error) {
-    throw Error(`Strict L1 bundle rejected: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw new CandidateRejected(`Strict L1 bundle rejected: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   } finally {
     await recoverCandidate();
   }

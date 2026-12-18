@@ -1,6 +1,7 @@
 import { decodeFunctionData, encodeFunctionData, getAbiItem, keccak256, type Address, type Hex, TransactionNotFoundError, zeroHash } from 'viem';
 import { ethereum, ethereumAccount, ethereumAccounts, evmWallet, nativeABI, settlementABI, signedBatchCalldata, signedBundleCalldata, signer } from './ethereum.ts';
 import { submitStaticBundle } from './l1-bundle.ts';
+import { CandidateRejected, PublicationUncertain } from './candidate-block.ts';
 import { recoverBundleApplication } from './settled-request.ts';
 import { has, read, save } from './state.ts';
 import type { BatchLeg } from './custom.ts';
@@ -46,14 +47,20 @@ export async function submitComposedStaticBundle(anchor: ReadAnchor, calls: Tree
   const data = await signedBundleCalldata(op, calls, sender, request.to, request.data);
   try {
     await submitStaticBundle(data);
+    const receipt = await recoverStaticRead(anchor.id);
+    if (!receipt) throw Error('Missing static bundle settlement');
+    return receipt;
   } catch (error) {
-    const failure = { id: anchor.id, reason: error instanceof Error ? error.message : String(error) };
+    // The block may already be committed when the RPC or receipt read
+    // fails. Preserve the intent and journal for locked, same-ID recovery.
+    if (!(error instanceof CandidateRejected)) {
+      throw new PublicationUncertain('Static publication outcome unknown. Retry with the same operation ID ' + anchor.id,
+        { cause: error });
+    }
+    const failure = { id: anchor.id, reason: error.message };
     save('failed-' + anchor.id, failure);
     return { status: 'reverted' as const, ...failure };
   }
-  const receipt = await recoverStaticRead(anchor.id);
-  if (!receipt) throw Error('Missing static bundle settlement');
-  return receipt;
 }
 
 function revertedRead(id: Hex, ethereumTx: Hex, block: bigint) {

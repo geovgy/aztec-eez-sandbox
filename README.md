@@ -224,7 +224,7 @@ This also applies inside a reentrant write. If the selected static reply reverts
 
 Both directions accept an encoded outer call as `./eez compose --chain CHAIN TARGET 0xCALLDATA`. For Noir, encode the four-byte native selector followed by up to 64 serialized 32-byte fields. The TypeScript entry points are `compose(az, {to, data})` for Ethereum and `composeAztec(az, to, data)` for Aztec.
 
-To retry, include the original `--id ID`, target and calldata. For a mined Ethereum-origin static read, the CLI can recover the original success or revert even if the local operation journal is missing. Use a fresh ID to obtain a new quote.
+To retry, include the original `--id ID`, target and calldata. If an RPC interruption leaves a static bundle's outcome unknown, use the ID in the error with the same sender and request. The builder reconciles its journal before the composer checks the mined receipts. For a mined Ethereum-origin static read, the CLI can recover the original success or revert even if the local operation journal is missing. Use a fresh ID to obtain a new quote.
 
 The local CLI plays the role of the composer endpoint in EEZ’s transaction flow. Direct submissions to the ordinary Anvil or Aztec RPC bypass discovery. This sandbox uses local signers, public Noir adapters, and a development verifier. [EEZ application guide](https://eez.io/use-cases/apps) · [Composer execution model](https://docs.gnosis.io/eez/how-it-works)
 

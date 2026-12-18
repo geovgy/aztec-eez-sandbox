@@ -8,6 +8,7 @@ import { ethereum, ethereumAccounts, evmWallet } from '../../src/ethereum.ts';
 import { loadArtifact } from '../../src/replies.ts';
 import { children, type TreeCall } from '../../src/call-tree.ts';
 import { artifact, has, read } from '../../src/state.ts';
+import { staticRecovery } from './static-recovery.ts';
 
 const az = await aztec();
 try {
@@ -52,6 +53,7 @@ try {
     return spans.map(({ args }) => [args.entryIndex, args.startL2ToL1Call, args.nCalls]);
   };
   const max = (1n << 64n) - 1n;
+  await staticRecovery(az, ethRead(4), sender.address);
   assert.deepEqual(await values(), [0n, 0n]);
   const direct = await l2Call('static_read_then_rollback_write()', []);
   assert.equal(direct.status, 'settled');
