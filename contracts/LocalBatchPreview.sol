@@ -4,12 +4,18 @@ pragma solidity 0.8.34;
 import {EEZ} from "eez/src/EEZ.sol";
 import {ICrossChainProxy} from "eez/src/interfaces/ICrossChainProxy.sol";
 
+interface IGasCheck {
+    function checkDelivery(uint64 cap, uint256 payloadLength) external view;
+}
+
 contract LocalBatchPreview {
     struct Call {
+        uint64 rollupId;
         address source;
         address target;
         bytes data;
         bool isStatic;
+        uint32 deliveryGas;
     }
 
     address private immutable registry = msg.sender;
@@ -33,8 +39,9 @@ contract LocalBatchPreview {
         results = new bytes[](calls.length);
         for (uint256 i; i < calls.length; ++i) {
             Call calldata c = calls[i];
-            address proxy = EEZ(registry).getOrCreateCrossChainProxy(c.source, 1);
-            bytes memory data = abi.encodeCall(ICrossChainProxy.executeOnBehalf, (c.target, 0, c.data));
+            address proxy = EEZ(registry).getOrCreateCrossChainProxy(c.source, c.rollupId);
+            bytes memory data = abi.encodeCall(ICrossChainProxy.executeOnBehalf, (c.target, c.deliveryGas, c.data));
+            if (c.deliveryGas != 0) IGasCheck(registry).checkDelivery(c.deliveryGas, data.length);
             (bool success, bytes memory result) = c.isStatic ? proxy.staticcall(data) : proxy.call(data);
             if (!success) revert CallFailed(i, result);
             results[i] = result;

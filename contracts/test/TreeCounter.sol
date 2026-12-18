@@ -2,6 +2,7 @@
 pragma solidity 0.8.34;
 
 interface ITreeCounter {
+    function echo(bytes32[8] calldata input) external view returns (bytes32[8] memory);
     function step(uint32 hops, uint256 deadline) external returns (uint256);
     function peek(uint32 hops) external view returns (uint256);
     function failAfterCallback(uint32 hops) external;
@@ -23,6 +24,43 @@ contract TreeCounter is ITreeCounter {
     function bind(address proxy) external {
         require(msg.sender == owner && peer == address(0), "invalid binding");
         peer = proxy;
+    }
+
+    function echo(bytes32[8] calldata input) external view returns (bytes32[8] memory) {
+        return ITreeCounter(peer).echo(input);
+    }
+
+    function longArgument() external {
+        (bool ok,) = peer.call(new bytes(261));
+        require(ok);
+    }
+
+    function longOutput(bool fail) external pure {
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            if fail { revert(ptr, 257) }
+            return(ptr, 257)
+        }
+    }
+
+    function largeOuter() external returns (uint256) {
+        uint256 start = gasleft();
+        while (start - gasleft() < 11_000_000) {}
+        return ITreeCounter(peer).step(0, type(uint64).max);
+    }
+
+    function fillSlots(bool write) external {
+        for (uint256 i; i < 14; ++i) ITreeCounter(peer).peek(0);
+        bytes32[8] memory data;
+        data[0] = bytes32(type(uint256).max);
+        data[1] = write ? bytes32(uint256(1)) : bytes32(type(uint256).max);
+        ITreeCounter(peer).echo(data);
+        if (write) ITreeCounter(peer).step(0, type(uint64).max);
+        else ITreeCounter(peer).peek(0);
+    }
+
+    function readMany(uint8 count) external view returns (uint256 result) {
+        for (uint256 i; i < count; ++i) result += ITreeCounter(peer).peek(0);
     }
 
     function step(uint32 hops, uint256 deadline) external returns (uint256) {

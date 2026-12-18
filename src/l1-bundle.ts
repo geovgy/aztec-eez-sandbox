@@ -1,44 +1,85 @@
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { open } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createTestClient, http, toFunctionSelector, type Hex, type TransactionSerialized } from 'viem';
+import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
+import { checkpointEvidence } from './epoch-verifier.ts';
+import { decodeFunctionData, getAbiItem, parseEventLogs, toFunctionSelector, type Hex, type TransactionReceipt, type TransactionSerialized } from 'viem';
 import { foundry } from 'viem/chains';
+import { candidateBlock, withL1Lock } from './candidate-block.ts';
+export { candidateBlock, readCommittedHead, withL1Lock } from './candidate-block.ts';
 import type { Frame } from './discovery.ts';
 import { traceFrame, verifyEthereumTrace } from './evm-trace.ts';
 import { bundleABI, deployer, ethereum, ethereumAccount, evmWallet } from './ethereum.ts';
-import { findBundlePost, recoverBundleApplication } from './settled-request.ts';
-import { artifact, has, read, save } from './state.ts';
+import { findBundlePost, recoverBundleApplication, settlementInputs } from './settled-request.ts';
+import { artifact, has, read, save, rollupId } from './state.ts';
 
 type Post = NonNullable<ReturnType<typeof findBundlePost>>;
 type PublishingAccount = { account: string; nonce: number; gasLimit: bigint };
 
-// The CLI handles static batches and the node process handles checkpoint batches.
-// Share an OS lock, released automatically when either process exits.
-export async function withL1Lock<T>(run: () => Promise<T>) {
-  const port = new URL(read('network').l1).port;
-  const handle = await open(join(tmpdir(), `eez-anvil-${port}.lock`), 'a', 0o600);
-  try {
-    const child = spawn('flock', ['-x', '3'], { stdio: ['ignore', 'ignore', 'inherit', handle.fd] });
-    const [code] = await once(child, 'exit');
-    if (code !== 0) throw Error('Could not lock the Anvil publisher');
-    return await run();
-  } finally {
-    await handle.close();
+// An SDK multicall can succeed even if a nested proposal was skipped.
+// Check each native receipt before committing a single or joint candidate.
+export function verifyEpochInclusion(receipt: TransactionReceipt, native: string, checkpoint: bigint, archive: Hex) {
+  const logs = receipt.logs.filter(l => l.address.toLowerCase() === native.toLowerCase());
+  const proposals = parseEventLogs({ abi: RollupAbi, eventName: 'CheckpointProposed', logs });
+  const proofs = parseEventLogs({ abi: RollupAbi, eventName: 'L2ProofVerified', logs });
+  if (receipt.status !== 'success' || proposals.length !== 1 || proofs.length !== 1 ||
+      proposals[0].args.checkpointNumber !== checkpoint || proposals[0].args.archive !== archive ||
+      proofs[0].args.checkpointNumber !== checkpoint || proofs[0].logIndex <= proposals[0].logIndex) {
+    throw Error('Missing native proposal or verified proof in the candidate block');
   }
+}
+
+// Proving and publication share the same window, including time spent
+// waiting for the L1 lock. A retry may arrive after the first attempt.
+function checkEpochSubmission(to: string | null, data?: Hex) {
+  if (!data || !has('network')) return;
+  const { native, proofMode } = read('network');
+  if (proofMode === 'mock' || !native) return;
+  const propose = getAbiItem({ abi: RollupAbi, name: 'propose' });
+  const submit = getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' });
+  const calls = [...settlementInputs(to, data, native)].filter(c =>
+    c.startsWith(toFunctionSelector(propose)) || c.startsWith(toFunctionSelector(submit)));
+  if (!calls.length) return;
+  if (calls.length !== 2 || !calls[0].startsWith(toFunctionSelector(propose)) ||
+      !calls[1].startsWith(toFunctionSelector(submit))) throw Error('Expected one native proposal followed by its epoch proof');
+  const { args: [proposal] } = decodeFunctionData({ abi: [propose], data: calls[0] });
+  const { args: [epoch] } = decodeFunctionData({ abi: [submit], data: calls[1] });
+  const record = checkpointEvidence(epoch.end, epoch.args.previousArchive, epoch.args.endArchive);
+  if (!record || epoch.start !== epoch.end || proposal.archive !== record.archive ||
+      epoch.proof !== (record.evidence?.proof ?? '0x')) throw Error('Epoch publication differs from the sealed proof');
+  return {
+    checkWindow() {
+      if (Date.now() >= record.start + record.window) throw Error('Aztec proof missed its publication window');
+    },
+    verify(receipt: TransactionReceipt) {
+      verifyEpochInclusion(receipt, native, epoch.end, record.archive);
+    },
+  };
 }
 
 export async function sendPublisherTransaction(raw: TransactionSerialized, request: { to?: string | null; data?: Hex },
   publisher: PublishingAccount, fallback: () => Promise<Hex>) {
-  if (!has('deployment') || !(read('network').customProtocolVersion >= 7)) return fallback();
-  const post = request.data && findBundlePost(request.to ?? null, request.data);
+  if (!has('network')) return fallback();
+  const deployed = has('deployment') && read('network').customProtocolVersion >= 7;
+  const epoch = checkEpochSubmission(request.to ?? null, request.data);
+  if (deployed && read('network').count === 2 && request.data) {
+    const { jointPosting } = await import('./joint-publisher.ts');
+    const sent = jointPosting(raw, request.to ?? null, request.data);
+    if (sent) return sent;
+  }
+  const post = deployed && request.data && findBundlePost(request.to ?? null, request.data);
   return withL1Lock(async () => {
-    if (!post) return fallback();
     try {
-      return await sendBundle(raw, publisher, post);
+      if (post) return await sendBundle(raw, publisher, post, epoch);
+      if (!epoch) return await fallback();
+      // Even the first deployment and an ordinary sync need reversible
+      // inclusion if a candidate can expire in flight.
+      return await candidateBlock(async ({ submit, mine }) => {
+        const hash = await submit(raw);
+        await mine();
+        const receipt = await ethereum().getTransactionReceipt({ hash });
+        epoch.verify(receipt);
+        return hash;
+      }, epoch.checkWindow);
     } catch (error) {
-      save('bundle-error-' + post.args[0].id, { reason: error instanceof Error ? error.message : String(error) });
+      if (post) save('bundle-error-' + post.args[0].id, { reason: error instanceof Error ? error.message : String(error) });
       throw error;
     }
   });
@@ -61,41 +102,31 @@ export async function submitStaticBundle(data: Hex) {
 
 // Like the EEZ reference's Anvil builder, stage two signed transactions and
 // keep the block only after checking inclusion, success and EEZ consumption.
-async function sendBundle(raw: TransactionSerialized, publisher: PublishingAccount, post: Post) {
+async function sendBundle(raw: TransactionSerialized, publisher: PublishingAccount, post: Post, epoch?: ReturnType<typeof checkEpochSubmission>) {
   const rpc = ethereum();
-  const test = createTestClient({ mode: 'anvil', chain: foundry, transport: http(read('network').l1) });
   const [op, sender, target, data, tree] = post.args;
-  const initial = await rpc.getBlock({ blockTag: 'latest' });
-  const automine = await test.getAutomine();
-  await test.setAutomine(false);
-  let snapshot: Hex | undefined;
-  let restoreMining = true;
-  const staged: Hex[] = [];
-  try {
-    const pool = await test.getTxpoolStatus();
-    if (BigInt(pool.pending) || BigInt(pool.queued)) throw Error('The strict bundle needs an idle Anvil transaction pool');
-    snapshot = await test.snapshot();
-    const submit = (serializedTransaction: TransactionSerialized) => rpc.request({ method: 'eth_sendRawTransaction', params: [serializedTransaction] });
+  return candidateBlock(async ({ initial, submit, mine }) => {
     const postingHash = await submit(raw);
-    staged.push(postingHash);
     let applicationHash: Hex | undefined;
     if (op.fromEthereum) {
       const account = ethereumAccount(('0x' + sender.slice(-40)) as Hex);
       const from = account.address;
       const nonce = from.toLowerCase() === publisher.account.toLowerCase()
         ? publisher.nonce + 1 : await rpc.getTransactionCount({ address: from, blockTag: 'latest' });
-      const availableGas = initial.gasLimit - publisher.gasLimit;
+      // Unused publisher gas is refunded before the following transaction
+      // is admitted. Validate actual inclusion in the candidate block below.
+      const availableGas = initial.gasLimit;
       if (availableGas < 21_000n) throw Error('No room for the application transaction in the settlement block');
       const maxPriorityFeePerGas = 1_000_000_000n;
       const rawUser = await account.signTransaction({ type: 'eip1559', chainId: foundry.id, nonce,
         to: ('0x' + target.slice(-40)) as Hex, data, gas: availableGas < 2n ** 24n ? availableGas : 2n ** 24n,
         maxPriorityFeePerGas, maxFeePerGas: (initial.baseFeePerGas ?? 0n) * 2n + maxPriorityFeePerGas });
       applicationHash = await submit(rawUser as TransactionSerialized);
-      staged.push(applicationHash);
     }
-    await test.request({ method: 'evm_mine', params: undefined });
+    await mine();
     const posting = await rpc.getTransactionReceipt({ hash: postingHash });
     if (posting.status !== 'success') throw Error('EEZ publication reverted');
+    epoch?.verify(posting);
     if (applicationHash) {
       const application = await rpc.getTransactionReceipt({ hash: applicationHash });
       if (application.status !== 'success' || application.blockHash !== posting.blockHash ||
@@ -115,23 +146,8 @@ async function sendBundle(raw: TransactionSerialized, publisher: PublishingAccou
     if (!actual) throw Error('Missing composed Ethereum settlement trace');
     await verifyEthereumTrace(actual, tree, registry, op.fromEthereum, posting.blockNumber);
     const [, root] = await rpc.readContract({ address: registry, abi: artifact('EEZ').abi,
-      functionName: 'rollups', args: [1n], blockNumber: posting.blockNumber });
+      functionName: 'rollups', args: [rollupId()], blockNumber: posting.blockNumber });
     if (root !== op.archive) throw Error('The user transaction did not consume the prepared Aztec state');
     return postingHash;
-  } catch (error) {
-    if (snapshot) {
-      restoreMining = false;
-      await test.revert({ id: snapshot });
-      const restored = await rpc.getBlock({ blockTag: 'latest' });
-      if (restored.hash !== initial.hash) throw Error('Could not roll back the strict L1 bundle; mining remains paused', { cause: error });
-      // On a rejected insertion, remove a transaction left queued by the node.
-      for (const hash of staged) await test.dropTransaction({ hash }).catch(() => {});
-      const pool = await test.getTxpoolStatus();
-      if (BigInt(pool.pending) || BigInt(pool.queued)) throw Error('Unexpected transactions remain after bundle rollback; mining remains paused', { cause: error });
-      restoreMining = true;
-    }
-    throw Error(`Strict L1 bundle rejected: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    if (restoreMining) await test.setAutomine(automine);
-  }
+  }, epoch?.checkWindow);
 }

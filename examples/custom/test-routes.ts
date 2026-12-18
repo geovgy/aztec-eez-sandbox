@@ -7,11 +7,12 @@ import { encodeAbiParameters, encodeFunctionData, type Hex, keccak256, multicall
 import { composeAztec, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
 import { deployBooks, deployNoirBook } from './deploy.ts';
 import { aztec, checkpointWait } from '../../src/aztec.ts';
+import { uncapped } from '../../src/gas.ts';
 import { compose, customCall, simulateCustom, type CustomRequest, registerPair } from '../../src/custom.ts';
 import { ethereum, evmWallet, multicall } from '../../src/ethereum.ts';
 import { newId, runOperation } from '../../src/operations.ts';
 import { submitStaticRead } from '../../src/static-read.ts';
-import { artifact, has, read, root, save, state } from '../../src/state.ts';
+import { artifact, has, read, root, save, stateDir } from '../../src/state.ts';
 
 const az = await aztec();
 try {
@@ -85,7 +86,9 @@ try {
   assert.deepEqual(await customCall(az, request), first);
   console.log('Ethereum -> Aztec', first);
 
-  const second = await customCall(az, outbound);
+  await assert.rejects(simulateCustom(az, { ...outbound, gas: { ethereum: 100 } }), /CallFailed|revert/i);
+  await assert.rejects(simulateCustom(az, { ...inbound, gas: { aztecL2: 100 } }), /gas|revert/i);
+  const second = await customCall(az, { ...outbound, gas: { ethereum: 250_000 } });
   assert.equal(second.status, 'settled');
   assert.equal(second.result, encoded(quantity * 5n));
   assert.deepEqual(await states(), [quantity * 5n, quantity * 5n]);
@@ -152,7 +155,7 @@ try {
 
   // The previously valid read is stale after the intervening Aztec transaction.
   const staleAnchor = { checkpoint: BigInt(checkpoint), archive: lookup.archive };
-  const staleRoute = { noirApp: registration.noirApp, evmApp, data: readData, result: encoded(41n), callback: readAztec.callback };
+  const staleRoute = { gas: uncapped, noirApp: registration.noirApp, evmApp, data: readData, result: encoded(41n), callback: readAztec.callback };
   const stale = await submitStaticRead({ ...staleAnchor, id: newId() }, staleRoute);
   assert.equal(stale.status, 'reverted');
   assert.deepEqual(await states(), [85n, 85n]);
@@ -176,7 +179,7 @@ try {
     });
     const simulation = {
       address: preview, abi: artifact('LocalBatchPreview').abi, functionName: 'quote',
-      args: [[{ source: slice(keccak256(registration.noirApp), 12), target: evmApp, data, isStatic: false }]],
+      args: [[{ rollupId: BigInt(read('deployment').rollupId ?? 1), deliveryGas: 0, source: slice(keccak256(registration.noirApp), 12), target: evmApp, data, isStatic: false }]],
     } as const;
     assert.deepEqual((await rpc.simulateContract(simulation)).result, [encoded(quantity * 5n)]);
     const submittedPreview = await evmWallet().writeContract(simulation);
@@ -325,7 +328,7 @@ try {
     await assert.rejects(runOperation(az, true, { id: receipt.id }), /Operation ID conflict/);
     const clean = mkdtempSync(join(tmpdir(), 'eez-recovery-'));
     try {
-      for (const file of ['network.json', 'deployment.json']) copyFileSync(join(state, file), join(clean, file));
+      for (const file of ['network.json', 'deployment.json']) copyFileSync(join(stateDir(), file), join(clean, file));
       const env = { ...process.env, EEZ_STATE: clean, LOG_LEVEL: 'silent' };
       const recoverCli = (id: Hex) => JSON.parse(execFileSync(process.execPath, [join(root, 'src/recover.ts'), id],
         { env, encoding: 'utf8' }));

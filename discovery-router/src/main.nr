@@ -34,6 +34,8 @@ pub contract SourceRouter {
         scope: PublicMutable<u32, Context>,
         static_scope: PublicMutable<u32, Context>,
         probe: PublicMutable<u32, Context>,
+        l2_gas: PublicMutable<u32, Context>,
+        da_gas: PublicMutable<u32, Context>,
         rows: Map<u32, PublicMutable<Field, Context>, Context>,
     }
 
@@ -61,7 +63,7 @@ pub contract SourceRouter {
     fn proxy_for(target: Field) -> AztecAddress { self.storage.proxies.at(target).read() }
 
     #[external("public")]
-    fn begin(id: Field, from_ethereum: bool, probe: u32, count: u32, rows: [[Field; 28]; 16]) {
+    fn begin(id: Field, from_ethereum: bool, probe: u32, count: u32, l2_gas: u32, da_gas: u32, rows: [[Field; 28]; 16]) {
         let sender = self.msg_sender();
         let operator = sender == self.storage.operator.read();
         assert(operator | ((!from_ethereum) & ((sender == self.storage.user.read()) |
@@ -77,6 +79,8 @@ pub contract SourceRouter {
         self.storage.scope.write(0);
         self.storage.static_scope.write(0);
         self.storage.probe.write(probe);
+        self.storage.l2_gas.write(l2_gas);
+        self.storage.da_gas.write(da_gas);
         for i in 0..MAX_ROWS {
             if i < count {
                 let index = i + 1;
@@ -236,8 +240,9 @@ pub contract SourceRouter {
         let sender = self.internal.field_at(index, 6);
         let selector = self.internal.field_at(index, 7);
         let router = self.storage.inbound_router.read();
-        let method = comptime { FunctionSelector::from_signature("deliver_tree(u32,Field,Field,u32,[Field;17])") };
-        let calldata = [method.to_field(), index as Field, app, sender, selector].concat(self.internal.bytes_at(index));
+        let method = comptime { FunctionSelector::from_signature("deliver_tree(u32,Field,Field,u32,[Field;17],u32,u32)") };
+        let calldata = [method.to_field(), index as Field, app, sender, selector].concat(self.internal.bytes_at(index))
+            .concat([self.storage.l2_gas.read() as Field, self.storage.da_gas.read() as Field]);
         if is_static {
             avm::call_static(MAX_GAS, MAX_GAS, router, calldata);
         } else {

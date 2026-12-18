@@ -1,10 +1,15 @@
+import { isDeepStrictEqual } from 'node:util';
+import { jointPlan, jointCommitment, jointConfig, jointTree } from './joint-tree.ts';
 import type { BatchLeg } from './custom.ts';
 import type { TreeCall } from './call-tree.ts';
 import { verifiedCandidateTrace } from './avm-trace.ts';
 import { matchesRouterLog } from './custom-codec.ts';
 import { encodeFunctionData, multicall3Abi } from 'viem';
-import { read, has, save, artifact } from './state.ts';
+import { read, has, save, shared, artifact, rollupId } from './state.ts';
 import { ethereum, signer, multicall, nativeABI, signedBatchCalldata, signedBundleCalldata, settlementABI } from './ethereum.ts';
+import type { ProofContext, proveCheckpoint } from './epoch-prover.ts';
+import { proofMode } from './proof-config.ts';
+import { withL1Lock } from './l1-bundle.ts';
 import { mockEpochProof } from './mock-epoch-proof.ts';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import type { ViemCommitteeAttestations } from '@aztec-labs/ethereum/contracts/committee-attestations';
@@ -24,7 +29,7 @@ type Row = { id: Hex; fromEthereum: boolean; result: number; isStatic: boolean; 
   aztecTx: Hex; hash: TxHash; effect: TxEffect; scope?: 'begin' | 'finish' | 'missing'; sender?: Hex };
 type MandatoryCall = { target: Address; allowFailure: false; callData: Hex };
 const prepared = new WeakMap<Checkpoint, {
-  proof: Awaited<ReturnType<typeof mockEpochProof>>;
+  proof: Awaited<ReturnType<typeof mockEpochProof | typeof proveCheckpoint>>;
   settlement?: MandatoryCall;
 }>();
 function entries(checkpoint: Checkpoint): Row[] {
@@ -65,14 +70,49 @@ function entries(checkpoint: Checkpoint): Row[] {
   );
 }
 
+function jointGuard(checkpoint: Checkpoint) {
+  const row = entries(checkpoint)[0];
+  if (!row || !has('intent-' + row.id) || !read('intent-' + row.id).joint ||
+      !has('submitted-' + row.id) || read('submitted-' + row.id).aztecTx !== row.aztecTx) return;
+  return () => shared(() => {
+    const result = 'joint-result-' + row.id;
+    if (has(result)) throw Error(read(result).reason ?? 'Joint operation already completed');
+    if (Date.now() >= read('joint-window-' + row.id).deadline) throw Error('Joint publication deadline expired');
+  });
+}
+
 // The native publisher's simulation may remove failing requests. It only sees ONE proposal
 // here, whose strict inner multicall retains the original blob sidecar.
-export async function prepareProposal(checkpoint: Checkpoint, blockSource: L2BlockSource, epoch: EpochNumber) {
-  const [proof, settlement] = await Promise.all([
-    mockEpochProof(checkpoint, blockSource, epoch),
-    prepareSettlement(checkpoint),
-  ]);
-  prepared.set(checkpoint, { proof, settlement });
+type Pool = { handleFailedExecution(hashes: TxHash[]): Promise<unknown> };
+export async function prepareProposal(checkpoint: Checkpoint, blockSource: L2BlockSource, epoch: EpochNumber,
+  context: ProofContext, pool: Pool) {
+  try {
+    const proof = proofMode() === 'mock'
+      ? await mockEpochProof(checkpoint, blockSource, epoch)
+      : await (await import('./epoch-prover.ts')).proveCheckpoint(checkpoint, blockSource, epoch, context, jointGuard(checkpoint));
+    const settlement = await prepareSettlement(checkpoint);
+    prepared.set(checkpoint, { proof, settlement });
+    return true;
+  } catch (error) {
+    // Nothing has been optimistically inserted yet. Never retry proof
+    // failures using the development verifier or publish a bare proposal.
+    console.error('EEZ rejected unpublished checkpoint', error);
+    const reason = error instanceof Error ? error.message : String(error);
+    save('rejected-' + checkpoint.archive.root.toString(), { reason, checkpoint: checkpoint.number });
+    let rows: Row[] = [];
+    try {
+      rows = entries(checkpoint);
+    } catch (decodeError) {
+      console.error('Invalid EEZ checkpoint logs', decodeError);
+    }
+    if (rows.length) {
+      for (const row of rows) save('bundle-error-' + row.id, { reason });
+      await discard(checkpoint, pool, rows);
+    } else {
+      await dropUnpublished(checkpoint, pool);
+    }
+    return false;
+  }
 }
 
 async function prepareSettlement(checkpoint: Checkpoint): Promise<MandatoryCall | undefined> {
@@ -83,7 +123,7 @@ async function prepareSettlement(checkpoint: Checkpoint): Promise<MandatoryCall 
     const rpc = ethereum();
     // The registry can start behind the native tip if a developer transacts during deployment.
     const [, previousRoot] = await rpc.readContract({
-      address: registry, abi: artifact('EEZ').abi, functionName: 'rollups', args: [1n],
+      address: registry, abi: artifact('EEZ').abi, functionName: 'rollups', args: [rollupId()],
     });
     const args = [BigInt(checkpoint.number), previousRoot, checkpoint.archive.root.toString()] as const;
     const abi = settlementABI();
@@ -111,7 +151,7 @@ async function prepareSettlement(checkpoint: Checkpoint): Promise<MandatoryCall 
       (!intent.directAztecSender || first.sender === intent.directAztecSender)
     : !hasScope;
   const routeMatches = customFields
-    ? submitted && intent?.route && matchesRouterLog(customFields, intent.route)
+    ? submitted && intent?.route && matchesRouterLog(customFields, intent.route, firstDirection)
     : !intent?.route;
   const singleMatches = intent && !intent.calls && !intent.tree && rows.length === 1 && routeMatches &&
     firstDirection === intent.fromEthereum && isStatic === (intent.isStatic ?? false) &&
@@ -120,10 +160,13 @@ async function prepareSettlement(checkpoint: Checkpoint): Promise<MandatoryCall 
     rows.every((row, i) => {
       const leg: BatchLeg = intent.calls[i];
       return row.id === id && row.aztecTx === aztecTx && row.fromEthereum === intent.fromEthereum &&
-        row.isStatic === leg.isStatic && row.customFields && matchesRouterLog(row.customFields, leg.route);
+        row.isStatic === leg.isStatic && row.customFields && matchesRouterLog(row.customFields, leg.route, row.fromEthereum);
     });
   const tree = intent?.tree as TreeCall[] | undefined;
   const treeMatches = tree && submitted && scopeMatches && rows.length === 0 && verifiedCandidateTrace(first.effect, tree);
+  if (intent?.joint && submitted && !treeMatches) {
+    save('bundle-error-' + id, { reason: 'Aztec joint trace mismatch on rollup ' + rollupId() });
+  }
   if (scopeMatches && (singleMatches || batchMatches || treeMatches) && !has('failed-' + id)) {
     const [parentArchive, [, previousEEZRoot]] = await Promise.all([
       rpc.readContract({
@@ -136,7 +179,7 @@ async function prepareSettlement(checkpoint: Checkpoint): Promise<MandatoryCall 
         address: d.registry,
         abi: artifact('EEZ').abi,
         functionName: 'rollups',
-        args: [1n],
+        args: [rollupId()],
       }),
     ]);
     const op = {
@@ -154,7 +197,16 @@ async function prepareSettlement(checkpoint: Checkpoint): Promise<MandatoryCall 
       address: d.settlement,
       abi: settlementABI(),
     } as const;
-    if (treeMatches) {
+    if (treeMatches && intent.joint) {
+      const plan = jointPlan(id);
+      const local = Number(rollupId());
+      const expectedSender = plan.origin === local ? plan.sender : intent.bundleSender;
+      if (jointCommitment(plan) !== intent.joint || first.sender !== expectedSender ||
+          !isDeepStrictEqual(tree, jointTree(plan, local))) throw Error('Joint projection does not match the candidate');
+      settlementTarget = jointConfig().joint;
+      settlementData = encodeFunctionData({ abi: artifact('JointSettlement').abi, functionName: 'prepare',
+        args: [id, { rollupId: rollupId(), checkpoint: op.checkpoint, aztecTx, previous: parentArchive, archive: op.archive }] });
+    } else if (treeMatches) {
       settlementTarget = d.bundlePoster;
       settlementData = await signedBundleCalldata(op, intent.tree, intent.bundleSender ?? intent.directAztecSender,
         intent.outer, intent.request.data);
@@ -196,7 +248,7 @@ export function wrapProposal(
   attestations: ViemCommitteeAttestations,
 ) {
   const proposal = prepared.get(checkpoint);
-  if (!proposal) throw Error('Missing prepared mock epoch proof for checkpoint ' + checkpoint.number);
+  if (!proposal) throw Error('Missing prepared epoch proof for checkpoint ' + checkpoint.number);
   const proofData = encodeFunctionData({
     abi: RollupAbi, functionName: 'submitEpochRootProof', args: [{ ...proposal.proof, attestations }],
   });
@@ -220,23 +272,48 @@ export function wrapProposal(
   };
 }
 
-export async function discard(
-  checkpoint: Checkpoint,
-  p2p: { handleFailedExecution(hashes: TxHash[]): Promise<unknown> },
-) {
+function dropUnpublished(checkpoint: Checkpoint, pool: Pool) {
+  return pool.handleFailedExecution(checkpoint.blocks.flatMap(block => block.body.txEffects.map(tx => tx.txHash)));
+}
+
+export async function discard(checkpoint: Checkpoint, p2p: Pool, rows = entries(checkpoint)) {
+  // Ordinary transactions, including the very first deployment, have no
+  // EEZ logs. Do not rebuild a rejected native proof with a fresh deadline.
+  // Check the committed tip before dropping a tx if an RPC response was lost.
+  if (!rows.length && proofMode() !== 'mock') {
+    const archive = checkpoint.archive.root.toString();
+    const confirmed = await withL1Lock(async () => {
+      const native = { address: read('network').native, abi: RollupAbi };
+      const number = BigInt(checkpoint.number);
+      const rpc = ethereum();
+      return await rpc.readContract({ ...native, functionName: 'getProvenCheckpointNumber' }) >= number &&
+        await rpc.readContract({ ...native, functionName: 'archiveAt', args: [number] }) === archive;
+    });
+    if (!confirmed) {
+      save('rejected-' + archive, { reason: 'Native proof publication rejected', checkpoint: checkpoint.number });
+      await dropUnpublished(checkpoint, p2p);
+    }
+    return;
+  }
   const seen = new Set<string>();
-  for (const row of entries(checkpoint)) {
+  for (const row of rows) {
     if (seen.has(row.aztecTx + row.id)) continue;
     seen.add(row.aztecTx + row.id);
     const d = read('deployment');
     const tracked = has('submitted-' + row.id) && read('submitted-' + row.id).aztecTx === row.aztecTx;
+    if (tracked && has('intent-' + row.id) && read('intent-' + row.id).joint) {
+      const { abortJoint } = await import('./joint-publisher.ts');
+      const result = await abortJoint(row.id, has('bundle-error-' + row.id)
+        ? read('bundle-error-' + row.id).reason : 'Native proposal rejected on rollup ' + rollupId());
+      if (result?.status === 'settled') continue;
+    }
     if (
-      (!row.scope || tracked) && await ethereum().readContract({
+      (!row.scope || tracked) && await withL1Lock(() => ethereum().readContract({
         address: d.settlement,
         abi: settlementABI(),
         functionName: 'completed',
         args: [row.id],
-      })
+      }))
     ) {
       // The archiver can recover a mined transaction after a lost publisher receipt.
       continue;
@@ -246,7 +323,7 @@ export async function discard(
     save('failed-' + row.id, {
       id: row.id,
       aztecTx: row.aztecTx,
-      reason: has('bundle-error-' + row.id) ? read('bundle-error-' + row.id).reason : 'Joint checkpoint proposal rejected',
+      reason: has('bundle-error-' + row.id) ? read('bundle-error-' + row.id).reason : 'Native checkpoint proposal rejected',
     });
   }
 }

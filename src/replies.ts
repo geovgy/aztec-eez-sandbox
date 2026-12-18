@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { MAX_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX } from '@aztec-labs/constants';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { poseidon2Hash } from '@aztec-labs/foundation/crypto/poseidon';
@@ -10,6 +11,7 @@ import { mergeExecutionPayloads, type ExecutionPayload } from '@aztec-labs/stdli
 import { type Hex, concatHex, encodeErrorResult, getAddress, parseAbi, toHex } from 'viem';
 import { checkpointWait, type AztecSession } from './aztec.ts';
 import { children, discardsAztecLogs, MAX_CROSSINGS, rollbackMasks, staticReplyWindows, staticRoot, subtreeEnd, type Inspect, type TreeCall, type UnquotedCall } from './call-tree.ts';
+import { deliveryGas, sameGas } from './gas.ts';
 import { callFields, pack, unpack } from './custom-codec.ts';
 import { has, read, root, save } from './state.ts';
 import { avmFrames, avmScope, aztecStaticField, matchesAztecCall, verifyAztecTrace, type AvmFrame } from './avm-trace.ts';
@@ -52,7 +54,7 @@ async function rowHashes(call: UnquotedCall) {
   return { identity, resultHash: await poseidon2Hash(outcome), selector, args, result };
 }
 
-async function program(calls: readonly UnquotedCall[], settle: boolean) {
+export async function program(calls: readonly UnquotedCall[], settle: boolean) {
   if (calls.length > MAX_CROSSINGS) throw Error('EEZ tree exceeds the router row count');
   const windows = staticReplyWindows(calls);
   const search = (id: number) => {
@@ -75,6 +77,13 @@ async function program(calls: readonly UnquotedCall[], settle: boolean) {
       BigInt(call.noirApp), BigInt(call.evmApp), selector, key, call.success === false ? 0n : 1n,
       ...(call.fromEthereum ? args : result), flags];
   }));
+  // begin writes eleven control slots. Count distinct row slots exactly
+  // as the sparse Noir encoder does, before asking the wallet to simulate.
+  const slots = rows.reduce((n, row) => n + 2 + Number(row[2]) + Number(row[2] && row[8] !== 0n) +
+    row.slice(11, 27).filter(Boolean).length, 11);
+  if (slots > MAX_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX) {
+    throw Error(`EEZ table needs ${slots} public writes, exceeding the AVM limit of ${MAX_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX}`);
+  }
   return [...rows, ...Array(MAX_CROSSINGS - rows.length).fill(Array(28).fill(0n))];
 }
 
@@ -86,7 +95,10 @@ export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, 
   const inbound = BigInt(read('deployment').inboundRouter);
   const address = BigInt(router.address.toString());
   const build = async (calls: readonly UnquotedCall[], focus = 0, settle = true) => {
-    const open = await router.methods.begin(BigInt(id), !from, focus, calls.length, await program(calls, settle)).request();
+    const gas = deliveryGas(calls[0]?.gas);
+    if (calls.some(c => !sameGas(deliveryGas(c.gas), gas))) throw Error('Mixed gas policies in one EEZ request');
+    const open = await router.methods.begin(BigInt(id), !from, focus, calls.length, gas.aztecL2, gas.aztecDa,
+      await program(calls, settle)).request();
     return mergeExecutionPayloads([open, ...incoming, ...apps, finish]);
   };
   const inspect: Inspect = async (calls, focus) => {

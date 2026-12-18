@@ -1,0 +1,241 @@
+import { proofWorkerLock, publicationWaitMs } from './proof-config.ts';
+import { withFileLock } from './lock.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { ExecutionPayload, TxHash } from '@aztec-labs/stdlib/tx';
+import { createTestClient, getAddress, http, zeroHash, type Address, type Hex } from 'viem';
+import { foundry } from 'viem/chains';
+import { abis } from '../out/demo-abis.ts';
+import { aztec, type AztecSession } from './aztec.ts';
+import { directCall, registerEthereumProxy } from './aztec-discovery.ts';
+import { type Inspect, MAX_CROSSINGS } from './call-tree.ts';
+import { operationId, ethereumProxyForAztec } from './custom.ts';
+import { callFields, hexBytes, noirAddress, pack } from './custom-codec.ts';
+import { withEthereumReplay } from './discovery.ts';
+import { ethereum, nativeABI } from './ethereum.ts';
+import { deliveryGas, type DeliveryGas } from './gas.ts';
+import {
+  ETHEREUM, jointCommitment, jointConfig, jointTree, project, validateJoint, type Crossing, type Endpoint, type JointPlan,
+} from './joint-tree.ts';
+import { abortJoint, recoverJoint } from './joint-publisher.ts';
+import { aztecTree } from './replies.ts';
+import { has, onRollup, read, save, shared } from './state.ts';
+
+export type Sessions = Map<number, AztecSession>;
+export type JointRequest = { origin: number; sender?: Hex; to: Hex; data: Hex; gas?: Partial<DeliveryGas>; id?: Hex };
+
+export async function withRollups<T>(run: (sessions: Sessions) => Promise<T>) {
+  const sessions: Sessions = new Map();
+  try {
+    for (const id of jointConfig().ids) sessions.set(id, await onRollup(id, aztec));
+    return await run(sessions);
+  } finally {
+    await Promise.all([...sessions].map(([id, az]) => onRollup(id, () => az.wallet.stop())));
+  }
+}
+
+export async function registerRollupProxy(sessions: Sessions, from: number, to: number, app: Hex) {
+  if (from === to || !sessions.has(from) || !sessions.has(to)) throw Error('Expected two configured Aztec rollups');
+  const proxy = await onRollup(to, () => ethereumProxyForAztec(noirAddress(app)));
+  return onRollup(from, async () => {
+    const registered = await registerEthereumProxy(sessions.get(from)!, proxy);
+    save('peer-' + proxy.toLowerCase(), { rollup: to, address: app, proxy });
+    return registered;
+  });
+}
+
+function originFor(sessions: Sessions, request: JointRequest) {
+  const az = sessions.get(request.origin);
+  if (!az) throw Error('Joint composition requires an explicit Aztec origin rollup ID');
+  return { origin: request.origin, sender: az.account(request.sender).toString(),
+    to: noirAddress(request.to), data: hexBytes(request.data, 'outer Noir calldata'), gas: deliveryGas(request.gas) };
+}
+
+function adapter(az: AztecSession, chain: number, plan: JointPlan) {
+  return onRollup(chain, () => chain === plan.origin
+    ? aztecTree(az, plan.id, az.account(plan.sender), [new ExecutionPayload([directCall(plan)], [], [])])
+    : aztecTree(az, plan.id));
+}
+
+export async function prepareJoint(sessions: Sessions, request: JointRequest): Promise<JointPlan> {
+  const { ids, registry } = jointConfig();
+  const rpc = ethereum();
+  const routes = ids.map(id => onRollup(id, () => ({ id, ...read('deployment') })));
+  const roots = await Promise.all(routes.map(async route => {
+    const [, root] = await rpc.readContract({ address: registry, abi: abis.EEZ,
+      functionName: 'rollups', args: [BigInt(route.id)] });
+    const number = await rpc.readContract({ address: route.native, abi: nativeABI, functionName: 'getPendingCheckpointNumber' });
+    const archive = await rpc.readContract({ address: route.native, abi: nativeABI, functionName: 'archiveAt', args: [number] });
+    if (root !== archive || registry !== route.registry) throw Error('Stale EEZ root for rollup ' + route.id);
+    return { rollupId: route.id as number, root };
+  }));
+  const plan: JointPlan = { ...originFor(sessions, request), id: operationId(request.id), roots, calls: [] };
+  const { calls, id, origin } = plan;
+  const inspectors = new Map<number, Inspect>();
+  const heads = new Map<number, string>();
+  for (const chain of ids) {
+    const az = sessions.get(chain)!;
+    heads.set(chain, (await az.node.getBlock('proposed'))!.hash.toString());
+    const tree = await adapter(az, chain, plan);
+    inspectors.set(chain, (rows, focus) => onRollup(chain, () => tree.inspect(rows, focus)));
+  }
+
+  async function visit(chain: number, focus: number): Promise<void> {
+    for (;;) {
+      const { rows, indices } = project(calls, chain);
+      const probe = await inspectors.get(chain)!(rows, indices[focus]);
+      if (probe.rollbacks?.some(Boolean) || 'retry' in probe) {
+        throw Error('Joint composition requires a successful call tree without speculative retries');
+      }
+      if ('done' in probe) {
+        if (focus) throw Error('Missing joint result');
+        return;
+      }
+      if ('result' in probe) {
+        if (!focus || !probe.success) throw Error('Joint destination reverted: ' + probe.result);
+        pack(probe.result);
+        Object.assign(calls[focus - 1], { success: true, result: probe.result });
+        return;
+      }
+      if (calls.length >= MAX_CROSSINGS) throw Error('Joint EEZ tree exceeds ' + MAX_CROSSINGS + ' crossings');
+      const m = probe.missing;
+      callFields(m.data);
+      let source: Endpoint, target: Endpoint;
+      if (chain === ETHEREUM) {
+        if (!m.rollupId || !ids.includes(m.rollupId)) throw Error('Unknown EEZ destination');
+        source = { rollup: ETHEREUM, address: m.evmApp };
+        target = { rollup: m.rollupId, address: m.noirApp };
+      } else {
+        const name = 'peer-' + m.evmApp.toLowerCase();
+        const peer = onRollup(chain, () => has(name) ? read(name) as Endpoint : undefined);
+        source = { rollup: chain, address: m.noirApp };
+        if (peer) {
+          const expected = await onRollup(peer.rollup, () => ethereumProxyForAztec(peer.address));
+          if (getAddress(m.evmApp) !== getAddress(expected)) throw Error('Peer proxy registration changed');
+          source.proxy = await onRollup(chain, () => ethereumProxyForAztec(m.noirApp));
+          target = { ...peer, proxy: expected };
+        } else target = { rollup: ETHEREUM, address: m.evmApp };
+      }
+      const edge: Crossing = { parent: focus, source, target, isStatic: m.isStatic, data: m.data, gas: plan.gas };
+      calls.push(edge);
+      await visit(target.rollup, calls.length);
+    }
+  }
+
+  await withEthereumReplay(undefined, undefined, async inspect => {
+    inspectors.set(ETHEREUM, inspect);
+    await visit(origin, 0);
+  }, routes);
+  for (const chain of ids) {
+    const tree = jointTree(plan, chain);
+    if (!tree.length) throw Error('No crossing for rollup ' + chain + '. Use single-rollup compose');
+    if (chain !== origin && !('done' in await inspectors.get(chain)!(tree, 0))) throw Error('Unverified inbound EEZ table');
+    if ((await sessions.get(chain)!.node.getBlock('proposed'))?.hash.toString() !== heads.get(chain)) {
+      throw Error('Aztec state changed during joint discovery');
+    }
+  }
+  return plan;
+}
+
+export type JointResult = {
+  status: 'settled'; id: Hex; commitment: Hex; block: string; posting: Hex; proposals: Hex[];
+  results: Hex[]; transactions: Hex[];
+} | { status: 'reverted'; id: Hex; reason: string };
+
+export async function jointOutcome(sessions: Sessions, id: Hex): Promise<JointResult> {
+  const { ids, joint } = jointConfig();
+  const deadline = shared(() => read('joint-window-' + id).deadline) as number;
+  const waitUntil = Math.max(deadline, Date.now()) + 60_000;
+  let result = await recoverJoint(id);
+  while (Date.now() < waitUntil) {
+    result ??= shared(() => has('joint-result-' + id) ? read('joint-result-' + id) as JointResult : undefined);
+    if (!result && Date.now() >= deadline) result = await abortJoint(id, 'Joint publication deadline expired');
+    if (result?.status === 'settled') {
+      const commitment = await ethereum().readContract({ address: joint, abi: abis.JointSettlement,
+        functionName: 'completed', args: [id] });
+      if (commitment !== result.commitment || commitment === zeroHash) throw Error('Joint receipt does not match L1');
+      const { transactions } = result;
+      const receipts = await Promise.all(ids.map((rid, i) =>
+        sessions.get(rid)!.node.getTxReceipt(TxHash.fromString(transactions[i]))));
+      if (receipts.every(r => ['checkpointed', 'proven', 'finalized'].includes(r.status) && r.executionResult === 'success')) return result;
+    } else if (result) {
+      const discarded = await Promise.all(ids.map(rid => onRollup(rid, async () => {
+        if (!has('submitted-' + id) || has('failed-' + id)) return true;
+        const hash = TxHash.fromString(read('submitted-' + id).aztecTx);
+        // An RPC can reject after the wallet recorded the signed bytes but
+        // before the node accepted them. Wait for any actual candidate.
+        return !has('attempt-' + id) && (await sessions.get(rid)!.node.getTxReceipt(hash)).status === 'dropped';
+      })));
+      if (discarded.every(Boolean)) return result;
+    }
+    await delay(200);
+  }
+  throw Error('Joint publication outcome unknown. Recover with the same operation ID: ' + id);
+}
+
+export async function publishJoint(sessions: Sessions, plan: JointPlan, windowMs = Math.max(120_000, publicationWaitMs() + 40_000)) {
+  if (!Number.isSafeInteger(windowMs) || windowMs <= 0) throw Error('Invalid joint publication window');
+  operationId(plan.id);
+  await validateJoint(plan);
+  const { ids } = jointConfig();
+  const { id } = plan;
+  if (shared(() => has('joint-plan-' + id))) {
+    if (!shared(() => isDeepStrictEqual(read('joint-plan-' + id), plan))) throw Error('Operation ID conflict');
+    return jointOutcome(sessions, id);
+  }
+  const commitment = jointCommitment(plan);
+  const inputs = await Promise.all(ids.map(async chain => {
+    const az = sessions.get(chain)!;
+    const tree = jointTree(plan, chain);
+    const router = await adapter(az, chain, plan);
+    const fromEthereum = plan.origin !== chain;
+    const from = fromEthereum ? az.operator : az.account(plan.sender);
+    const tx = await onRollup(chain, () => router.build(tree));
+    const intent = { id, tree, joint: commitment, fromEthereum, ...(fromEthereum
+      ? { bundleSender: from.toString() } : { directAztecSender: plan.sender }) };
+    if (onRollup(chain, () => has('intent-' + id) || has('submitted-' + id))) throw Error('Operation ID conflict');
+    return { chain, az, tx, from, intent };
+  }));
+  const test = createTestClient({ mode: 'anvil', chain: foundry, transport: http(read('network').l1) });
+  // Advance past both last-built slots before either sequencer selects a slot.
+  const head = await ethereum().getBlock({ blockTag: 'latest' });
+  await test.setNextBlockTimestamp({ timestamp: head.timestamp + 144n });
+  shared(() => {
+    save('joint-window-' + id, { deadline: Date.now() + windowMs });
+    save('joint-plan-' + id, plan);
+  });
+  for (const { chain, intent } of inputs) onRollup(chain, () => save('intent-' + id, intent));
+  const send = ({ chain, az, tx, from }: typeof inputs[number]) => onRollup(chain,
+    () => az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from, wait: 'NO_WAIT' }), from));
+  const lock = proofWorkerLock();
+  try {
+    if (lock) {
+      // Keep the first sequencer from proving its checkpoint while the
+      // second wallet is still building its ClientIVC proof. NO_WAIT
+      // releases the lock as soon as both nodes have accepted the txs.
+      await withFileLock(lock, async () => {
+        for (const input of inputs) {
+          if (Date.now() >= shared(() => read('joint-window-' + id).deadline)) throw Error('Joint publication deadline expired');
+          await send(input);
+        }
+      }, AbortSignal.timeout(Math.min(windowMs, 2_147_483_647)));
+    } else {
+      const sends = await Promise.allSettled(inputs.map(send));
+      const failure = sends.find(s => s.status === 'rejected');
+      if (failure) throw failure.reason;
+    }
+  } catch (error) {
+    await abortJoint(id, 'Wallet submission failed: ' + String(error));
+  }
+  return jointOutcome(sessions, id);
+}
+
+export async function composeJoint(sessions: Sessions, request: JointRequest) {
+  const id = operationId(request.id);
+  if (shared(() => has('joint-plan-' + id))) {
+    const prior = shared(() => read('joint-plan-' + id) as JointPlan);
+    if (!isDeepStrictEqual(originFor(sessions, prior), originFor(sessions, request))) throw Error('Operation ID conflict');
+    return jointOutcome(sessions, id);
+  }
+  return publishJoint(sessions, await prepareJoint(sessions, { ...request, id }));
+}

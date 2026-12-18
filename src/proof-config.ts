@@ -1,0 +1,56 @@
+import { execFileSync } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
+import { join } from 'node:path';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { deployer } from './ethereum.ts';
+import { group, has, read, stateDir } from './state.ts';
+
+export const proverId = EthAddress.fromString(deployer.address);
+
+export function proofMode() {
+  const mode = process.env.EEZ_PROOF_MODE ?? 'mock';
+  if (mode !== 'mock' && mode !== 'simulate' && mode !== 'native') throw Error('EEZ_PROOF_MODE must be mock, simulate or native');
+  return mode;
+}
+
+export function proofWindow() {
+  const window = Number(process.env.EEZ_PROOF_WINDOW_MS ?? 72_000);
+  if (!Number.isSafeInteger(window) || window < 1 || window > 2_147_483_647) throw Error('Invalid EEZ_PROOF_WINDOW_MS');
+  return window;
+}
+
+// Clients may run in a different process without the publisher's env vars.
+export function publicationWaitMs() {
+  const network = has('network') && read('network');
+  return network && network.proofMode !== 'mock'
+    ? Math.max(80_000, (network.proofWindowMs ?? 0) + 30_000)
+    : 80_000;
+}
+
+// Both wallet clients and publishers use the running network's policy.
+export function proofWorkerLock() {
+  return read('network').serialProver ? join(group, 'prover.lock') : undefined;
+}
+
+export function nativeConfig() {
+  const path = (key: string) => {
+    const file = process.env[key];
+    if (!file) throw Error('The native Aztec prover requires ' + key + ' from the pinned v6.0.0 release');
+    accessSync(file, constants.X_OK);
+    return file;
+  };
+  const bbBinaryPath = path('BB_BINARY_PATH');
+  const noirExecuteBinaryPath = path('NOIR_EXECUTE_BINARY_PATH');
+  const output = (binary: string, arg: string) =>
+    execFileSync(binary, [arg], { encoding: 'utf8', timeout: 10_000 }).trim();
+  if (output(bbBinaryPath, '--version') !== '6.0.0' ||
+      !output(bbBinaryPath, '--help').includes('Aztec Virtual Machine (AVM): enabled') ||
+      output(noirExecuteBinaryPath, '--version') !== 'noir-execute version = 1.0.0-rc.3') {
+    throw Error('Native proving requires bb-avm 6.0.0 and noir-execute 1.0.0-rc.3');
+  }
+  return {
+    bbBinaryPath, noirExecuteBinaryPath,
+    bbWorkingDirectory: join(stateDir(), 'bb'),
+    noirExecuteWorkingDirectory: join(stateDir(), 'noir-execute'),
+  };
+}

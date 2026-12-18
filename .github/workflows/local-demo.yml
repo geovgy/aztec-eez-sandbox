@@ -90,3 +90,20 @@ jobs:
         run: |
           make eez-reference
           git diff --exit-code --ignore-submodules=none
+
+  parity:
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [test-parity, test-multi, test-multi-sim, 'test-batch test-proof test-circuits']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Run isolated EEZ integration checks
+        run: make ${{ matrix.checks }}
+      - name: Check the reference and tracked files
+        run: git diff --exit-code --ignore-submodules=none

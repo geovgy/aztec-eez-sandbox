@@ -27,6 +27,13 @@ if [[ "$1" == down ]]; then
   exit 0
 fi
 if ! owns_process; then
+  if [[ ${EEZ_PROOF_MODE:-mock} == native ]]; then
+    if [[ -z "${BB_BINARY_PATH:-}" || -z "${NOIR_EXECUTE_BINARY_PATH:-}" ]]; then
+      bash scripts/prover-tools.sh
+    fi
+    export BB_BINARY_PATH=${BB_BINARY_PATH:-"$PWD/.state/prover-bin/bb-avm"}
+    export NOIR_EXECUTE_BINARY_PATH=${NOIR_EXECUTE_BINARY_PATH:-"$PWD/.state/prover-bin/noir-execute"}
+  fi
   run=$(mktemp -d "$run_dir/run-XXXXXX")
   ln -sfn "$run" "$run_dir/active"
   EEZ_STATE="$run" nohup node --import "$PWD/src/node-hooks.ts" "$PWD/src/network.ts" 9>&- </dev/null > "$run/network.log" 2>&1 &
@@ -39,4 +46,17 @@ for _ in {1..600}; do
   sleep 0.5
 done
 if [[ ! -s "$run_dir/active/network.json" ]]; then echo 'Node has not reached readiness; see network.log' >&2; exit 1; fi
+node --input-type=module -e '
+  import { read } from "./src/state.ts";
+  const n = read("network");
+  if (n.customProtocolVersion !== 17 || n.proofMode !== (process.env.EEZ_PROOF_MODE ?? "mock")) {
+    throw Error("Incompatible active network or proof mode. Run make network-down before restarting.");
+  }
+'
 node src/deploy.ts
+if [[ -s "$run_dir/active/peer/network.json" ]]; then
+  EEZ_STATE="$run_dir/active/peer" EEZ_GROUP="$run_dir/active" node src/deploy.ts
+elif [[ ${EEZ_ROLLUPS:-1} == 2 ]]; then
+  echo 'The active network has one rollup. Start a fresh EEZ_RUN_DIR with EEZ_ROLLUPS=2' >&2
+  exit 1
+fi

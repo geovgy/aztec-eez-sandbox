@@ -31,9 +31,9 @@ pub contract EEZRouter {
 
     // Each buffer has a byte length followed by sixteen big-endian u128 chunks.
     #[external("public")]
-    fn deliver(id: Field, app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+    fn deliver(id: Field, app: AztecAddress, sender: Field, selector: u32, args: [Field; 17], l2_gas: u32, da_gas: u32) -> [Field; 17] {
         assert(self.msg_sender() == self.storage.operator.read(), "operator only");
-        self.internal.deliver_call(id, app, sender, selector, args)
+        self.internal.deliver_call(id, app, sender, selector, args, l2_gas, da_gas)
     }
 
     #[external("public")]
@@ -50,22 +50,28 @@ pub contract EEZRouter {
     // Preserve the receiver ABI and authenticated immediate caller for tree
     // deliveries. The AVM propagates the static flag down into the handler.
     #[external("public")]
-    fn deliver_tree(_row: u32, app: Field, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+    fn deliver_tree(_row: u32, app: Field, sender: Field, selector: u32, args: [Field; 17], l2_gas: u32, da_gas: u32) -> [Field; 17] {
         assert(self.msg_sender() == self.storage.source_router.read(), "tree source only");
-        self.internal.invoke_receiver(AztecAddress::from_field(app), sender, selector, args)
+        self.internal.invoke_receiver(AztecAddress::from_field(app), sender, selector, args, self.internal.budget(l2_gas, da_gas))
     }
 
     #[internal("public")]
-    fn deliver_call(id: Field, app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
-        let result = self.internal.invoke_receiver(app, sender, selector, args);
-        self.context.emit_public_log_unsafe(0x45455a02, [id, 1, app.to_field(), sender, selector as Field].concat(args).concat(result));
+    fn budget(l2_gas: u32, da_gas: u32) -> GasOpts {
+        GasOpts::new(if l2_gas == 0 { 4294967295 } else { l2_gas },
+            if da_gas == 0 { 4294967295 } else { da_gas })
+    }
+
+    #[internal("public")]
+    fn deliver_call(id: Field, app: AztecAddress, sender: Field, selector: u32, args: [Field; 17], l2_gas: u32, da_gas: u32) -> [Field; 17] {
+        let result = self.internal.invoke_receiver(app, sender, selector, args, self.internal.budget(l2_gas, da_gas));
+        self.context.emit_public_log_unsafe(0x45455a02, [id, 1, app.to_field(), sender, selector as Field].concat(args).concat(result).concat([l2_gas as Field, da_gas as Field]));
         result
     }
 
     #[internal("public")]
-    fn invoke_receiver(app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+    fn invoke_receiver(app: AztecAddress, sender: Field, selector: u32, args: [Field; 17], gas: GasOpts) -> [Field; 17] {
         let method = comptime { FunctionSelector::from_signature("eez_receive(Field,u32,[Field;17])") };
-        let raw = self.context.call_public_function(app, method, [sender, selector as Field].concat(args), GasOpts::default());
+        let raw = self.context.call_public_function(app, method, [sender, selector as Field].concat(args), gas);
         assert(raw.len() == 17, "expected EEZ response buffer");
         let mut result = [0; 17];
         for i in 0..17 { result[i] = raw[i]; }
@@ -75,23 +81,23 @@ pub contract EEZRouter {
     // A standalone lookup uses simulation at a pinned checkpoint.
     #[external("public")]
     #[view]
-    fn read_aztec(app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+    fn read_aztec(app: AztecAddress, sender: Field, selector: u32, args: [Field; 17], l2_gas: u32, da_gas: u32) -> [Field; 17] {
         assert(self.msg_sender() == self.storage.operator.read(), "operator only");
-        self.internal.lookup(app, sender, selector, args)
+        self.internal.lookup(app, sender, selector, args, l2_gas, da_gas)
     }
 
     #[external("public")]
-    fn observe(id: Field, app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+    fn observe(id: Field, app: AztecAddress, sender: Field, selector: u32, args: [Field; 17], l2_gas: u32, da_gas: u32) -> [Field; 17] {
         assert(self.msg_sender() == self.storage.operator.read(), "operator only");
-        let result = self.internal.lookup(app, sender, selector, args);
-        self.context.emit_public_log_unsafe(0x45455a03, [id, 1, app.to_field(), sender, selector as Field].concat(args).concat(result));
+        let result = self.internal.lookup(app, sender, selector, args, l2_gas, da_gas);
+        self.context.emit_public_log_unsafe(0x45455a03, [id, 1, app.to_field(), sender, selector as Field].concat(args).concat(result).concat([l2_gas as Field, da_gas as Field]));
         result
     }
 
     #[internal("public")]
-    fn lookup(app: AztecAddress, sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
+    fn lookup(app: AztecAddress, sender: Field, selector: u32, args: [Field; 17], l2_gas: u32, da_gas: u32) -> [Field; 17] {
         let method = comptime { FunctionSelector::from_signature("eez_receive(Field,u32,[Field;17])") };
-        let raw = self.context.static_call_public_function(app, method, [sender, selector as Field].concat(args), GasOpts::default());
+        let raw = self.context.static_call_public_function(app, method, [sender, selector as Field].concat(args), self.internal.budget(l2_gas, da_gas));
         assert(raw.len() == 17, "expected EEZ response buffer");
         let mut result = [0; 17];
         for i in 0..17 { result[i] = raw[i]; }

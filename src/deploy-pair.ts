@@ -7,7 +7,7 @@ import { getAddress, type Address } from 'viem';
 import { aztec, checkpointWait } from './aztec.ts';
 import { registerPair, type CustomRequest } from './custom.ts';
 import { deployer, ethereum } from './ethereum.ts';
-import { read, root, state } from './state.ts';
+import { read, root, stateDir } from './state.ts';
 
 type RequestFields = Omit<CustomRequest, 'noirApp' | 'evmApp' | 'direction' | 'id'>;
 
@@ -26,7 +26,7 @@ export async function deployPair(config: PairDeployment) {
   const chain = await rpc.getChainId();
   if (chain !== 31337) throw Error('Pair deployment requires the local Anvil chain');
 
-  const dir = mkdtempSync(join(realpathSync(state), 'pair-'));
+  const dir = mkdtempSync(join(realpathSync(stateDir()), 'pair-'));
   const broadcast = join(dir, 'broadcast');
   execFileSync(process.env.FORGE_BIN ?? 'forge', [
     'script', config.forgeScript, '--sig', config.forgeSignature, ...config.forgeArgs,
@@ -62,7 +62,7 @@ export async function deployPair(config: PairDeployment) {
     // Publish the complete set together. Earlier deployments keep their own requests.
     const link = join(dir, 'latest');
     symlinkSync(basename(dir), link);
-    renameSync(link, join(state, 'latest-pair'));
+    renameSync(link, join(stateDir(), 'latest-pair'));
     console.log(JSON.stringify({ noirApp, evmApp, proxy, directory: dir, requests: requestFiles }, null, 2));
   } finally {
     await az.wallet.stop();

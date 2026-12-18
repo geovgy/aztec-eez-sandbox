@@ -31,6 +31,16 @@ help:
 	  'make eez-register REQUEST=pair.json' 'Register an explicit-route pair from JSON' \
 	  './eez compose --file request.json' 'Submit a saved outer call' \
 	  'make test-e2e' 'Run the sandbox end-to-end tests' \
+	  'make multi-up' 'Start two Aztec nodes sharing one L1 and registry' \
+	  'make test-multi' 'Test joint roots, direct and nested delivery, rejection and replay' \
+	  'make test-multi-sim' 'Simulate both provers and expire a partially staged joint request' \
+	  'make test-batch' 'Exercise EEZ lifecycle, EIP-4844 and proof thresholds' \
+	  'make test-proof' 'Verify an Aztec release proof and EEZ attestation on Anvil' \
+	  'make test-circuits' 'Exercise live circuit inputs and the publication deadline' \
+	  'make test-native-workers' 'Interrupt and restart the native Aztec prover' \
+	  'make test-native' 'Generate and verify fresh proofs on a private Linux network' \
+	  'make test-native-joint' 'Settle one nested call using fresh proofs from two rollups' \
+	  'make test-parity' 'Check delivery gas, wire bounds and upstream rollback tables' \
 	  'make test-call-tree' 'Verify nested EEZ calls from both chains' \
 	  'make test-routes' 'Test discovery, explicit routes and receipt recovery' \
 	  'make eez-reference' 'Run the pinned EEZ reference tests and scenarios'
@@ -73,6 +83,9 @@ eez-up: network-up
 	cd discovery-router && aztec compile
 	cd ethereum-proxy && aztec compile
 	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts up
+	@if [[ -s "$(EEZ_RUN_DIR)/active/peer/network.json" ]]; then \
+	  EEZ_GROUP="$(EEZ_RUN_DIR)/active" EEZ_STATE="$(EEZ_RUN_DIR)/active/peer" \
+	  flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts up; fi
 
 eez-deploy: eez-up
 	cd "$$APP/noir" && aztec compile
@@ -103,3 +116,63 @@ test-routes: pricebook-build
 swap-demo: eez-up
 	cd examples/swap/noir && aztec compile
 	flock "$(EEZ_RUN_DIR)/operation.lock" node examples/swap/demo.ts
+
+.PHONY: test-parity
+# Use a disposable, high-gas network without changing any active sandbox.
+test-parity: build
+	"$(FORGE_BIN)" build -j 1 test/ReferenceChecks.sol
+	"$(FORGE_BIN)" test -j 1 --match-path test/Gas.t.sol
+	node tests/parity/bounds.ts
+	cd tests/call-tree/noir && aztec compile
+	@set -eu; mkdir -p .state; EEZ_RUN_DIR=$$(mktemp -d "$(CURDIR)/.state/parity-XXXXXX"); export EEZ_RUN_DIR EEZ_HIGH_GAS=1; \
+	  trap 'bash scripts/network.sh down' EXIT; \
+	  $(MAKE) eez-up; \
+	  flock "$$EEZ_RUN_DIR/operation.lock" node tests/parity/test.ts
+
+.PHONY: multi-up test-multi test-multi-sim test-native-joint test-batch
+multi-up: export EEZ_ROLLUPS=2
+multi-up: eez-up
+
+test-multi-sim:
+	EEZ_PROOF_MODE=simulate EEZ_SERIAL_PROVER=1 EEZ_PROOF_WINDOW_MS=180000 $(MAKE) test-multi
+
+test-native-joint: export EEZ_PROOF_MODE=native
+test-native-joint: joint_args=--one-settlement
+test-multi test-native-joint: build
+	cd tests/multi/noir && aztec compile
+	@set -eu; mkdir -p .state; EEZ_RUN_DIR=$$(mktemp -d "$(CURDIR)/.state/multi-XXXXXX"); export EEZ_RUN_DIR; \
+	  trap 'bash scripts/network.sh down' EXIT; \
+	  $(MAKE) multi-up; \
+	  flock "$$EEZ_RUN_DIR/operation.lock" node tests/multi/test.ts $(joint_args)
+
+test-batch: build
+	@set -eu; mkdir -p .state; EEZ_STATE=$$(mktemp -d "$(CURDIR)/.state/batch-XXXXXX"); \
+	  export EEZ_STATE; node tests/batch/test.ts
+
+.PHONY: test-proof
+test-proof: build
+	"$(FORGE_BIN)" test -j 1 --match-path test/ProofPolicy.t.sol
+	node tests/proof/deadline.ts
+	bash scripts/epoch-fixture.sh
+	@set -eu; EEZ_STATE=$$(mktemp -d "$(CURDIR)/.state/proof-XXXXXX"); export EEZ_STATE; node tests/proof/test.ts
+
+.PHONY: test-circuits test-native test-native-workers
+test-circuits: build
+	mkdir -p .state
+	bash scripts/test-circuits.sh
+
+test-native-workers: build
+	@set -eu; \
+	  if [[ -z "$${BB_BINARY_PATH:-}" || -z "$${NOIR_EXECUTE_BINARY_PATH:-}" ]]; then bash scripts/prover-tools.sh; fi; \
+	  export BB_BINARY_PATH="$${BB_BINARY_PATH:-$(CURDIR)/.state/prover-bin/bb-avm}" \
+	    NOIR_EXECUTE_BINARY_PATH="$${NOIR_EXECUTE_BINARY_PATH:-$(CURDIR)/.state/prover-bin/noir-execute}"; \
+	  mkdir -p .state; EEZ_STATE=$$(mktemp -d "$(CURDIR)/.state/worker-test-XXXXXX"); \
+	  export EEZ_STATE EEZ_PROOF_MODE=native; trap 'rm -rf "$$EEZ_STATE"' EXIT; \
+	  node --import ./src/node-hooks.ts tests/proof/worker.ts
+
+test-native-joint: test-native-workers
+test-native: test-native-workers
+	@set -eu; mkdir -p .state; EEZ_RUN_DIR=$$(mktemp -d "$(CURDIR)/.state/native-XXXXXX"); \
+	  export EEZ_RUN_DIR EEZ_ROLLUPS=1 EEZ_PROOF_MODE=native; \
+	  trap 'bash scripts/network.sh down' EXIT; \
+	  bash scripts/network.sh up; node src/e2e.ts

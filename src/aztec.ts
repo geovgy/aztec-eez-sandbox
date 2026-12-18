@@ -11,11 +11,12 @@ import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
 import { createAztecNodeClient } from '@aztec-labs/aztec.js/node';
 import type { ExecutionPayload, PublicSimulationOutput, Tx } from '@aztec-labs/stdlib/tx';
 import { TxStatus } from '@aztec-labs/stdlib/tx';
-import { state, root, read, save, has } from './state.ts';
+import { publicationWaitMs } from './proof-config.ts';
+import { stateDir, root, read, save, has } from './state.ts';
 
 export const checkpointWait = {
   waitForStatus: TxStatus.CHECKPOINTED,
-  timeout: 80,
+  get timeout() { return Math.ceil(publicationWaitMs() / 1_000); },
   interval: 0.2,
 };
 export async function aztec() {
@@ -54,7 +55,7 @@ export async function aztec() {
     },
   });
   const wallet = await EmbeddedWallet.create(walletNode, {
-    pxeConfig: { dataDirectory: join(state, 'wallet'), proverEnabled: false },
+    pxeConfig: { dataDirectory: join(stateDir(), 'wallet'), proverEnabled: read('network').proofMode === 'native' },
   });
   wallet.setMinFeePadding(30);
   const accounts = await getInitialTestAccountsData();

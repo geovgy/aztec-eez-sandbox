@@ -1,4 +1,5 @@
 import { type Address, getAddress, type Hex, isAddress, keccak256, slice } from 'viem';
+import type { DeliveryGas } from './gas.ts';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 
 export type Route = {
@@ -7,6 +8,7 @@ export type Route = {
   data: Hex;
   result: Hex;
   callback: Hex;
+  gas: DeliveryGas;
 };
 
 // The EEZ L1 registry represents the full Noir address by its hashed 20-byte alias.
@@ -80,7 +82,7 @@ export function callFields(data: Hex) {
   return { selector: BigInt(data.slice(0, 10)), args: pack(('0x' + data.slice(10)) as Hex) };
 }
 
-export function matchesRouterLog(fields: bigint[], route: Omit<Route, 'callback'>) {
+export function matchesRouterLog(fields: bigint[], route: Omit<Route, 'callback'>, inbound: boolean) {
   const { selector, args } = callFields(route.data);
   const expected = [
     BigInt(route.noirApp),
@@ -88,6 +90,7 @@ export function matchesRouterLog(fields: bigint[], route: Omit<Route, 'callback'
     selector,
     ...args,
     ...pack(route.result),
+    ...(inbound ? [BigInt(route.gas.aztecL2), BigInt(route.gas.aztecDa)] : []),
   ];
   return fields.length === expected.length && fields.every((value, i) => value === expected[i]);
 }

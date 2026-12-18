@@ -7,11 +7,13 @@ import type { OuterCall } from './discovery.ts';
 import type { AztecSession } from './aztec.ts';
 import { bundleABI, ethereum, multicall, settlementABI } from './ethereum.ts';
 import { has, read } from './state.ts';
+import { deliveryGas, sameGas, type DeliveryGas } from './gas.ts';
 import { pack, type Route } from './custom-codec.ts';
 
 export type CustomIdentity = Pick<Route, 'noirApp' | 'evmApp' | 'data' | 'callback'> & {
   fromEthereum: boolean;
   extra: Hex;
+  gas?: DeliveryGas;
   isStatic?: boolean;
   sender?: Hex;
 };
@@ -31,7 +33,7 @@ export function bindAztecSender(data: Hex, sender?: Hex) {
   return sender ? encodeAbiParameters([{ type: 'bytes32' }, { type: 'bytes' }], [sender, data]) : data;
 }
 
-function* settlementInputs(target: string | null, data: Hex, settlement: string): Generator<Hex> {
+export function* settlementInputs(target: string | null, data: Hex, settlement: string): Generator<Hex> {
   if (target?.toLowerCase() === settlement.toLowerCase()) yield data;
   if (target?.toLowerCase() === multicall.toLowerCase() && data.startsWith(toFunctionSelector(aggregateABI[0]))) {
     const { args: [calls] } = decodeFunctionData({ abi: aggregateABI, data });
@@ -114,7 +116,7 @@ export async function verifyRequestInput(
   if (bundled) {
     if (bundled.args[0].id !== id || !('to' in request) ||
         padHex(request.to.toLowerCase() as Hex, { size: 32 }) !== bundled.args[2].toLowerCase() ||
-        bundled.args[3] !== request.data) throw Error('Operation ID conflict');
+        bundled.args[3] !== request.data || bundled.args[4].some(row => !sameGas(row.gas, deliveryGas(request.gas)))) throw Error('Operation ID conflict');
     return;
   }
   const methods = Array.from(settlementInputs(target, input, read('deployment').settlement), settlementMethod)
@@ -146,7 +148,7 @@ export async function verifyRequestInput(
   let legacy = false;
   for (const [i, { route, isStatic }] of legs.entries()) {
     const call = calls[i];
-    if (call.fromEthereum !== fromEthereum || !!call.isStatic !== isStatic || call.data !== route.data ||
+    if (!sameGas(route.gas, deliveryGas(call.gas)) || call.fromEthereum !== fromEthereum || !!call.isStatic !== isStatic || call.data !== route.data ||
       call.noirApp !== route.noirApp || call.evmApp.toLowerCase() !== route.evmApp.toLowerCase()) {
       throw Error('Operation ID conflict');
     }

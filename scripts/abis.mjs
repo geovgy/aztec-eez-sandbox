@@ -1,13 +1,18 @@
 // Emit literal ABI types from the same Foundry artifacts used for deployment.
 import { readFileSync, writeFileSync } from 'node:fs';
 const contracts = {
-  EEZ: ['registerRollup', 'rollups', 'entryQueueIndex', 'queueLength', 'CallsReverted', 'computeCrossChainProxyAddress'],
-  LocalRegistry: ['previewStatic', 'batchPreview'],
+  EEZ: ['postAndVerifyBatch', 'BatchPosted', 'getOrCreateCrossChainProxy', 'InvalidProof', 'InvalidProofSystemConfig', 'ExpectedRootMismatch', 'AllImmediateL2TxsFailed', 'RollingHashMismatch', 'executeL2Txs', 'rollupCounter', 'registerRollup', 'RollupCreated', 'rollups', 'entryQueueIndex', 'queueLength', 'CallsReverted', 'computeCrossChainProxyAddress'],
+  LocalRegistry: ['checkDelivery', 'batchPreview'],
   LocalBatchPreview: ['quote', 'CallFailed'],
-  Rollup: ['initialize'],
+  Rollup: ['setRoot', 'ThresholdNotMet', 'ProofSystemNotAllowed', 'initialize', 'getCustomData', 'checkProofSystemsAndGetVkeys', 'threshold', 'verificationKey', 'addProofSystem', 'setThreshold', 'updateVerificationKey', 'rollupId'],
+  LocalBatchBuilder: ['jointEntry'],
+  JointSettlement: ['prepare', 'settle', 'completed', 'epochSystem', 'native', 'registry', 'publisher', 'Settled'],
+  BatchExecutor: ['post', 'MetaExecuted', 'executeMetaCrossChainTransactions'],
+  EEZL2: ['loadExecutionTable', 'executeIncomingCrossChainCall', 'entryIndex', 'entriesLength', 'lastLoadBlock', 'getOrCreateCrossChainProxy', 'computeCrossChainProxyAddress'],
   ECDSAProofSystem: [],
+  AztecEpochProofSystem: ['verificationKey', 'domain', 'VERIFIER_CODE_HASH'],
   TransparentUpgradeableProxy: [],
-  LocalComposer: [
+  LocalComposer: ['builder',
     'proofDigest', 'registerProxy', 'noirForProxy', 'settleComposed', 'composedProofDigest',
     'setBundlePoster',
     'customProofDigest', 'registerPair', 'registered', 'customIntentHash', 'settleCustom', 'CustomSettled',
@@ -26,8 +31,10 @@ const contracts = {
   LocalBundlePoster: ['composedBundleDigest', 'postComposedBundle', 'BundlePosted', 'BatchSettled', 'StaticBatchSettled'],
   LocalCounter: ['value', 'increment'],
   LocalCaller: ['stored', 'incrementAztec', 'incrementAztecBefore'],
-  TreeCounter: ['bind', 'step', 'peek', 'ticks', 'readChain', 'bump', 'catchFailure', 'repeatFailure', 'catchReadFailure', 'staticRateChanges', 'staticRateRetry', 'startAztecNestedRates', 'forceRollback', 'forceIdenticalRetry', 'Rejected'],
-  SwapVault: ['tokenA', 'tokenB', 'pool', 'bindProxy', 'swap'],
+  BatchChecks: ['consume', 'bump', 'lastSender', 'check', 'value'],
+  JointRelay: ['setBias', 'calls', 'bias', 'bump'],
+  TreeCounter: ['longArgument', 'longOutput', 'largeOuter', 'fillSlots', 'echo', 'readMany', 'bind', 'step', 'peek', 'ticks', 'readChain', 'bump', 'catchFailure', 'repeatFailure', 'catchReadFailure', 'staticRateChanges', 'staticRateRetry', 'startAztecNestedRates', 'forceRollback', 'forceIdenticalRetry', 'Rejected'],
+  SwapVault: ['tokenA', 'tokenB', 'pool', 'bindProxy', 'swap', 'deposit', 'retryDeposit', 'release', 'backing', 'Deposited', 'Released'],
   SwapPool: ['quote', 'swap'],
 };
 const sources = {

@@ -32,12 +32,21 @@ abstract contract LocalRoutes {
         bytes32 previousEEZRoot;
     }
 
+    // The EEZ wire type is uint64. This adapter accepts uint32 gas per
+    // dimension, well above the local L1 block limit.
+    struct DeliveryGas {
+        uint32 ethereum;
+        uint32 aztecL2;
+        uint32 aztecDa;
+    }
+
     struct Route {
         bytes32 noirApp;
         address evmApp;
         bytes data;
         bytes result;
         bytes callback;
+        DeliveryGas gas;
     }
     struct StaticRead {
         bytes32 id;
@@ -60,6 +69,7 @@ abstract contract LocalRoutes {
         bool isStatic;
         bool success;
         uint32 rollback;
+        DeliveryGas gas;
     }
 
     function virtualAddress(bytes32 noirApp) public pure returns (address) {
@@ -156,7 +166,7 @@ contract LocalBatchBuilder is LocalRoutes {
             for (uint256 i; i < n; i++) {
                 Route calldata route = calls[i].route;
                 address source = virtualAddress(route.noirApp);
-                e.l2ToL1Calls[i] = L2ToL1Call({gas: 0, revertNextNCalls: 0, isStatic: calls[i].isStatic,
+                e.l2ToL1Calls[i] = L2ToL1Call({gas: route.gas.ethereum, revertNextNCalls: 0, isStatic: calls[i].isStatic,
                     sourceAddress: source, sourceRollupId: rid, targetAddress: route.evmApp, value: 0, data: route.data});
                 h = RollingHashBuilder.appendCallBegin(h, crossChainCallHash(calls[i].isStatic, source, rid, route.evmApp, 0, 0, route.data));
                 h = RollingHashBuilder.appendCallEnd(h, true, route.result);
@@ -178,6 +188,7 @@ contract LocalBatchBuilder is LocalRoutes {
         bytes32 hash;
         uint256 count;
         ExpectedL1ToL2Call[] nested;
+        uint64[] routes;
     }
 
     struct RollbackState {
@@ -202,7 +213,7 @@ contract LocalBatchBuilder is LocalRoutes {
             root = atScope(state, c.rollback, root);
             before[i] = root;
             if (!c.isStatic && c.success) {
-                root = keccak256(abi.encode(address(composer), op.id, op.aztecTx, root, identity(c)));
+                root = keccak256(abi.encode(address(composer), op.id, op.aztecTx, root, identity(c, rid)));
                 if (c.rollback == 0) finalLabel = root;
             }
             after_[i] = root;
@@ -278,10 +289,10 @@ contract LocalBatchBuilder is LocalRoutes {
                     } else {
                         staticEnd = 0;
                         ExecutionEntry memory entry = transition(before[i], after_[i]);
-                        entry.proxyEntryHash = identity(c);
+                        entry.proxyEntryHash = identity(c, rid);
                         entry.success = c.success;
                         entry.returnData = c.result;
-                        expandEntry(entry, calls, i + 1);
+                        expandEntry(entry, calls, i + 1, new uint64[](0));
                         bool reused;
                         for (uint256 j; j < entryCount; ++j) {
                             if (entries[j].proxyEntryHash == entry.proxyEntryHash &&
@@ -301,17 +312,17 @@ contract LocalBatchBuilder is LocalRoutes {
                     StaticExecutionEntry memory row;
                     row.expectedRoots = new ExpectedRootPerRollup[](1);
                     row.expectedRoots[0] = ExpectedRootPerRollup(rid, staticRoot);
-                    row.proxyEntryHash = identity(c);
+                    row.proxyEntryHash = identity(c, rid);
                     row.destinationRollupId = rid;
                     row.success = c.success;
                     row.returnData = c.result;
-                    (row.l2ToL1Calls, row.rollingHash) = staticChildren(calls, i + 1);
+                    (row.l2ToL1Calls, row.rollingHash) = staticChildren(calls, i + 1, new uint64[](0));
                     statics[staticCount++] = row;
                 }
             }
         } else {
             entries[0] = transition(op.previousEEZRoot, op.archive);
-            expandEntry(entries[0], calls, 0);
+            expandEntry(entries[0], calls, 0, new uint64[](0));
             entryCount = 1;
         }
         assembly ("memory-safe") {
@@ -326,21 +337,44 @@ contract LocalBatchBuilder is LocalRoutes {
         b.callData = abi.encode(block.chainid, address(composer), op, outer, calls);
     }
 
-    function identity(TreeCall calldata c) private view returns (bytes32) {
+    // The EVM projection contains only edges that cross L1. A direct L2 to
+    // L2 call updates both roots without inventing an L1 delivery.
+    function jointEntry(RollupUpdate[] calldata updates, TreeCall[] calldata calls, uint64[] calldata routes)
+        external view returns (ExecutionEntry memory entry)
+    {
+        require(updates.length == 2 && calls.length == routes.length && calls.length <= 16);
+        require(updates[0].rollupId < updates[1].rollupId &&
+            (rid == updates[0].rollupId || rid == updates[1].rollupId));
+        for (uint256 i; i < calls.length; ++i) {
+            TreeCall calldata c = calls[i];
+            require(routes[i] == updates[0].rollupId || routes[i] == updates[1].rollupId);
+            require(c.parent <= i && (c.parent == 0 ? !c.fromEthereum : c.fromEthereum != calls[c.parent - 1].fromEthereum));
+        }
+        entry.rollupUpdates = updates;
+        entry.destinationRollupId = rid;
+        entry.success = true;
+        expandEntry(entry, calls, 0, routes);
+    }
+
+    function routeAt(uint64[] memory routes, uint256 index) private view returns (uint64) {
+        return routes.length == 0 ? rid : routes[index];
+    }
+
+    function identity(TreeCall calldata c, uint64 chain) private pure returns (bytes32) {
         address alias_ = virtualAddress(c.noirApp);
         return c.fromEthereum
-            ? crossChainCallHash(c.isStatic, c.evmApp, 0, alias_, rid, 0, c.data)
-            : crossChainCallHash(c.isStatic, alias_, rid, c.evmApp, 0, 0, c.data);
+            ? crossChainCallHash(c.isStatic, c.evmApp, 0, alias_, chain, 0, c.data)
+            : crossChainCallHash(c.isStatic, alias_, chain, c.evmApp, 0, 0, c.data);
     }
 
-    function asL1Call(TreeCall calldata c) private view returns (L2ToL1Call memory) {
-        return L2ToL1Call({gas: 0, revertNextNCalls: 0, isStatic: c.isStatic, sourceAddress: virtualAddress(c.noirApp),
-            sourceRollupId: rid, targetAddress: c.evmApp, value: 0, data: c.data});
+    function asL1Call(TreeCall calldata c, uint64 chain) private pure returns (L2ToL1Call memory) {
+        return L2ToL1Call({gas: c.gas.ethereum, revertNextNCalls: 0, isStatic: c.isStatic, sourceAddress: virtualAddress(c.noirApp),
+            sourceRollupId: chain, targetAddress: c.evmApp, value: 0, data: c.data});
     }
 
-    function expandEntry(ExecutionEntry memory e, TreeCall[] calldata calls, uint256 parent) private view {
+    function expandEntry(ExecutionEntry memory e, TreeCall[] calldata calls, uint256 parent, uint64[] memory routes) private view {
         Fold memory f = Fold(RollingHashBuilder.entryBegin(e.rollupUpdates, e.proxyEntryHash), 0,
-            new ExpectedL1ToL2Call[](calls.length));
+            new ExpectedL1ToL2Call[](calls.length), routes);
         e.l2ToL1Calls = foldL1Children(f, calls, parent);
         e.rollingHash = f.hash;
         uint256 count = f.count;
@@ -361,8 +395,8 @@ contract LocalBatchBuilder is LocalRoutes {
             if (c.parent != parent) continue;
             masks[n] = c.rollback;
             used |= c.rollback;
-            list[n++] = asL1Call(c);
-            f.hash = RollingHashBuilder.appendCallBegin(f.hash, identity(c));
+            list[n++] = asL1Call(c, routeAt(f.routes, i));
+            f.hash = RollingHashBuilder.appendCallBegin(f.hash, identity(c, routeAt(f.routes, i)));
             bytes32 before = f.hash;
             appendAztecCallbacks(f, calls, i + 1);
             // A natural EVM revert undoes callback hash writes just like
@@ -387,14 +421,14 @@ contract LocalBatchBuilder is LocalRoutes {
         assembly ("memory-safe") { mstore(list, n) }
     }
 
-    function staticChildren(TreeCall[] calldata calls, uint256 parent)
+    function staticChildren(TreeCall[] calldata calls, uint256 parent, uint64[] memory routes)
         private view returns (L2ToL1Call[] memory list, bytes32 hash)
     {
         list = new L2ToL1Call[](calls.length);
         uint256 n;
         for (uint256 i = parent; i < calls.length; ++i) {
             if (calls[i].parent != parent) continue;
-            list[n++] = asL1Call(calls[i]);
+            list[n++] = asL1Call(calls[i], routeAt(routes, i));
             hash = keccak256(abi.encodePacked(hash, calls[i].success, calls[i].result));
         }
         assembly ("memory-safe") { mstore(list, n) }
@@ -406,14 +440,14 @@ contract LocalBatchBuilder is LocalRoutes {
             TreeCall calldata c = calls[i];
             if (c.parent != parent) continue;
             f.hash = atScope(state, c.rollback, f.hash);
-            bytes32 hash = identity(c);
+            bytes32 hash = identity(c, routeAt(f.routes, i));
             uint256 slot = f.count++;
             ExpectedL1ToL2Call memory row;
             row.expectedL1toL2Hash = expectedL1toL2Hash(hash, f.hash);
             row.success = c.success;
             row.returnData = c.result;
             if (c.isStatic) {
-                (row.l2ToL1Calls, row.revertedOrStaticRollingHash) = staticChildren(calls, i + 1);
+                (row.l2ToL1Calls, row.revertedOrStaticRollingHash) = staticChildren(calls, i + 1, f.routes);
                 // Static callback verification has its own accumulator.
                 // Further static reentries match the same live entry hash.
                 for (uint256 k = i + 1; k < calls.length; ++k) {
@@ -442,6 +476,7 @@ contract LocalBatchBuilder is LocalRoutes {
         bytes memory data,
         bytes memory result,
         bool isStatic,
+        uint32 deliveryGas,
         bytes memory context
     ) external view returns (ProofSystemBatchPerVerificationEntries memory b) {
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
@@ -453,7 +488,7 @@ contract LocalBatchBuilder is LocalRoutes {
         } else {
             entry.l2ToL1Calls = new L2ToL1Call[](1);
             entry.l2ToL1Calls[0] = L2ToL1Call({
-                gas: 0,
+                gas: deliveryGas,
                 revertNextNCalls: 0,
                 isStatic: isStatic,
                 sourceAddress: aztecPeer,

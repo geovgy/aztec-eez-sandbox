@@ -1,11 +1,15 @@
 import type { Address, Hex } from 'viem';
+import { deliveryGas, type DeliveryGas } from './gas.ts';
 import { callFields, pack } from './custom-codec.ts';
 
 // Row IDs are one-based preorder offsets. Zero represents the user's local
 // transaction, not a call across chains.
 export const MAX_CROSSINGS = 16;
 export type CallIdentity = {
+  // The non-Ethereum endpoint on the L1 projection of a joint tree.
+  rollupId?: number;
   fromEthereum: boolean;
+  gas?: DeliveryGas;
   noirApp: Hex;
   evmApp: Address;
   data: Hex;
@@ -91,7 +95,8 @@ export function discardsAztecLogs(plan: readonly UnquotedCall[], index: number) 
   return false;
 }
 
-export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: Inspect) {
+export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: Inspect, budget?: Partial<DeliveryGas>) {
+  const gas = deliveryGas(budget);
   const calls: UnquotedCall[] = [];
   async function visit(focus: number, onEthereum: boolean): Promise<void> {
     for (;;) {
@@ -137,7 +142,7 @@ export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: I
         throw Error('Invalid direction or mutable call under a static EEZ frame');
       }
       callFields(probe.missing.data);
-      calls.push({ ...probe.missing, parent: focus, rollback: probe.rollbacks?.[siblings.length] ?? 0 });
+      calls.push({ ...probe.missing, gas, parent: focus, rollback: probe.rollbacks?.[siblings.length] ?? 0 });
       await visit(calls.length, !onEthereum);
     }
   }

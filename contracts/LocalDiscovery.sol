@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.34;
 
+import {IGasCheck} from "./LocalBatchPreview.sol";
 import {IEEZ} from "eez/src/interfaces/IEEZ.sol";
 import {ICrossChainProxy} from "eez/src/interfaces/ICrossChainProxy.sol";
 
@@ -19,11 +20,13 @@ contract LocalDiscovery {
         bool success;
         bool ready;
         uint32 rollback;
+        uint32 deliveryGas;
         bytes data;
         bytes result;
     }
 
     address private immutable table;
+    IGasCheck private immutable preflight;
     uint256 public immutable STATIC_CHECK_GAS;
     uint256 transient private scope;
     uint256 transient private lastWrite;
@@ -31,6 +34,7 @@ contract LocalDiscovery {
 
     constructor(address programAddress, IEEZ registry) {
         table = programAddress;
+        preflight = IGasCheck(address(registry));
         STATIC_CHECK_GAS = registry.STATIC_CHECK_GAS();
     }
 
@@ -150,8 +154,9 @@ contract LocalDiscovery {
         return abi.decode(table.code, (Row[]));
     }
 
-    function payload(Row memory row) private pure returns (bytes memory) {
-        return abi.encodeCall(ICrossChainProxy.executeOnBehalf, (row.target, 0, row.data));
+    function payload(Row memory row) private view returns (bytes memory data) {
+        data = abi.encodeCall(ICrossChainProxy.executeOnBehalf, (row.target, row.deliveryGas, row.data));
+        if (row.deliveryGas != 0) preflight.checkDelivery(row.deliveryGas, data.length);
     }
 
     function lookup(Row[] memory rows, address source, bytes calldata data, bool isStatic, uint256 start)

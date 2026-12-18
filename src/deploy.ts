@@ -6,6 +6,7 @@ import {
   keccak256,
   encodeAbiParameters,
   parseAbiParameters,
+  zeroHash,
 } from 'viem';
 import { aztec, checkpointWait } from './aztec.ts';
 import {
@@ -18,7 +19,7 @@ import {
   nativeABI,
   settlementABI,
 } from './ethereum.ts';
-import { artifact, read, save, has } from './state.ts';
+import { artifact, read, save, has, shared } from './state.ts';
 
 if (has('deployment')) {
   const authorized = await ethereum().readContract({
@@ -71,8 +72,12 @@ try {
     if (!address) throw Error('Missing contract address for ' + name);
     return address;
   }
-  const registry = await deploy('LocalRegistry', [deployer.address]);
-  const verifier = await deploy('ECDSAProofSystem', [
+  const first = read('network').peer ? shared(() => read('deployment')) : undefined;
+  if (first && (first.native === native || first.network.l1 !== read('network').l1)) {
+    throw Error('Expected two distinct Aztec rollups on the same Ethereum chain');
+  }
+  const registry = first?.registry ?? await deploy('LocalRegistry', [deployer.address]);
+  const verifier = first?.verifier ?? await deploy('ECDSAProofSystem', [
     deployer.address,
     signer.address,
   ]);
@@ -85,10 +90,18 @@ try {
       noir,
     ]),
   );
+  // The two-rollup profile has one system shared by both and a second
+  // independently keyed verifier selected only by the peer rollup.
+  const systems = [{ address: verifier, account: 4, key: vkey }];
+  if (first) {
+    const auxiliary = await deploy('ECDSAProofSystem', [deployer.address, ethereumAccounts()[5].address]);
+    const key = keccak256(encodeAbiParameters(parseAbiParameters('bytes32,address'), [vkey, auxiliary]));
+    systems.push({ address: auxiliary, account: 5, key });
+  }
   const init = encodeFunctionData({
     abi: artifact('Rollup').abi,
     functionName: 'initialize',
-    args: [deployer.address, 1n, [verifier], [vkey]],
+    args: [deployer.address, 1n, systems.map(s => s.address), systems.map(s => s.key)],
   });
   const manager = await deploy('TransparentUpgradeableProxy', [
     impl,
@@ -114,11 +127,20 @@ try {
       args: [manager, initial],
     }),
   );
+  const rollupId = await rpc.readContract({
+    address: registry, abi: artifact('EEZ').abi, functionName: 'rollupCounter',
+  });
+  const [registeredManager, registeredRoot] = await rpc.readContract({
+    address: registry, abi: artifact('EEZ').abi, functionName: 'rollups', args: [rollupId],
+  });
+  if (registeredManager.toLowerCase() !== manager.toLowerCase() || registeredRoot !== initial) {
+    throw Error('Registry assigned a different rollup during deployment');
+  }
   const settlement = await deploy('LocalComposer', [
     registry,
     verifier,
     native,
-    1n,
+    rollupId,
     vkey,
     noir,
     user.address,
@@ -136,7 +158,32 @@ try {
       rpc.readContract({ ...contractInfo, functionName }),
     ),
   );
+  if (first) {
+    const second = read('network');
+    if (first.network.proofMode !== second.proofMode) throw Error('Both rollups must use the same proof mode');
+    const ids = [BigInt(first.rollupId), rollupId];
+    const nativeProofs = second.proofMode === 'native';
+    const joint = await deploy('JointSettlement', [registry, ethereumAccounts()[7].address,
+      ids, [first.native, native], systems.map(s => s.address),
+      nativeProofs ? [first.network.domain, second.domain] : [zeroHash, zeroHash]]);
+    const epochSystems: Record<string, Hex> = {};
+    if (nativeProofs) {
+      for (const [i, id] of ids.entries()) {
+        const system = await rpc.readContract({ address: joint, abi: artifact('JointSettlement').abi,
+          functionName: 'epochSystem', args: [id] });
+        const key = await rpc.readContract({ address: system, abi: artifact('AztecEpochProofSystem').abi,
+          functionName: 'verificationKey' });
+        await receipt(await wallet.writeContract({ address: i === 0 ? first.manager : manager, abi: artifact('Rollup').abi,
+          functionName: 'addProofSystem', args: [system, key] }));
+        epochSystems[String(id)] = system;
+      }
+    }
+    shared(() => save('joint', { joint, registry, publisher: 7, ids: ids.map(Number), epochSystems }));
+  }
   save('deployment', {
+    rollupId,
+    systems,
+    vkey,
     native,
     noir,
     registry,
@@ -149,6 +196,12 @@ try {
     initial,
     network: read('network'),
   });
+  const path = first ? 'peer' : '.';
+  const { l1, l2 } = read('network');
+  shared(() => save('rollups', {
+    ...(has('rollups') ? read('rollups') : {}),
+    [String(rollupId)]: { path, native, registry, settlement, l1, l2 },
+  }));
   console.log(
     'Deployed the sandbox settlement, verifier, and base counters',
     { settlement, baseNoirCounter: noir },

@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { zeroAddress, zeroHash, type Hex } from 'viem';
+import { pack, unpack, callFields } from '../../src/custom-codec.ts';
+import { readComposeFile } from '../../src/compose-file.ts';
+import { deliveryGas, gasOptions } from '../../src/gas.ts';
+import { program } from '../../src/replies.ts';
+import type { TreeCall } from '../../src/call-tree.ts';
+
+for (const size of [0, 1, 15, 16, 17, 255, 256]) {
+  const bytes = ('0x' + 'ff'.repeat(size)) as Hex;
+  assert.equal(unpack(pack(bytes)), bytes);
+  assert.equal(unpack(callFields(('0x12345678' + bytes.slice(2)) as Hex).args), bytes);
+}
+assert.throws(() => pack(('0x' + '00'.repeat(257)) as Hex), /256 bytes/);
+assert.throws(() => callFields(('0x' + '00'.repeat(261)) as Hex), /256 bytes/);
+assert.throws(() => unpack([1n, 1n, ...Array(15).fill(0n)]), /padding/);
+assert.deepEqual(gasOptions({ ethereum: 0 }), {});
+assert.equal(deliveryGas({ ethereum: 0xffffffff }).ethereum, 0xffffffff);
+for (const invalid of [-1, 1.5, NaN, 2 ** 32, true, '100', null]) {
+  assert.throws(() => deliveryGas({ aztecL2: invalid }), /uint32/);
+}
+assert.throws(() => deliveryGas({ gasLeft: 1 }), /Unknown/);
+const row: TreeCall = { parent: 0, isStatic: true, success: true, fromEthereum: true, evmApp: zeroAddress,
+  noirApp: zeroHash, rollback: 0, data: '0x12345678', result: '0x' };
+assert.equal((await program(Array(16).fill(row), true)).length, 16);
+await assert.rejects(program(Array(17).fill(row), true), /row count/);
+const withChunks = (count: number) => ({ ...row, data: ('0x12345678' + 'ff'.repeat(16 * count)) as Hex });
+// 11 control slots + 16 * 3 incoming slots + 4 nonempty chunks = 63.
+assert.equal((await program([...Array(15).fill(row), withChunks(4)], true)).length, 16);
+await assert.rejects(program([...Array(15).fill(row), withChunks(5)], true), /64 public writes.*63/);
+await assert.rejects(program(Array(3).fill({ ...row, data: '0x' + 'ff'.repeat(260) }), true), /public writes/);
+
+const dir = mkdtempSync(join(tmpdir(), 'eez-bounds-'));
+try {
+  const path = join(dir, 'request.json');
+  const read = (n: number) => {
+    const call = { chain: 'ethereum', to: zeroAddress, data: '0x12345678' };
+    writeFileSync(path, JSON.stringify({ origin: 'aztec', calls: Array(n).fill(call), gas: { ethereum: 123 } }));
+    return readComposeFile(path);
+  };
+  assert.equal(read(5).gas?.ethereum, 123);
+  assert.throws(() => read(6), /one to five/);
+  assert.throws(() => read(0), /one to five/);
+} finally { rmSync(dir, { recursive: true }); }
+console.log('PASS EEZ byte, row, write, JSON and delivery gas bounds');
