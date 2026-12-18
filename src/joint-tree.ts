@@ -41,8 +41,16 @@ export async function jointPublisher() {
   if (!account || account.address !== getAddress(expected)) throw Error('Joint publisher does not match settlement');
   return account;
 }
+// Aztec addresses are field elements. Use one spelling for file identity,
+// proxy resolution and comparisons against bytes32 values returned by L1.
+function canonicalPlan(plan: JointPlan): JointPlan {
+  const endpoint = (e: Endpoint) => e.rollup === ETHEREUM ? e : { ...e, address: noirAddress(e.address) };
+  return { ...plan, sender: noirAddress(plan.sender), to: noirAddress(plan.to),
+    calls: plan.calls.map(c => ({ ...c, source: endpoint(c.source), target: endpoint(c.target) })) };
+}
+
 export function jointPlan(id: Hex): JointPlan {
-  return shared(() => read('joint-plan-' + id));
+  return canonicalPlan(shared(() => read('joint-plan-' + id)));
 }
 
 // Resolve parent IDs in the projection, skipping frames confined to other
@@ -100,7 +108,8 @@ export function jointCommitment(plan: JointPlan) {
 
 // Treat a prepared plan like any other input. Bind aliases in the digest
 // and independently resolve them against the configured registry again.
-export async function validateJoint(plan: JointPlan) {
+export async function validateJoint(input: JointPlan) {
+  const plan = canonicalPlan(input);
   const { ids, registry } = jointConfig();
   if (!ids.includes(plan.origin) || plan.roots.length !== ids.length ||
       ids.some((id, i) => plan.roots[i].rollupId !== id) ||
@@ -118,7 +127,6 @@ export async function validateJoint(plan: JointPlan) {
     for (const endpoint of [c.source, c.target]) {
       if (endpoint.rollup !== ETHEREUM) {
         if (!ids.includes(endpoint.rollup)) throw Error('Invalid joint endpoint');
-        noirAddress(endpoint.address);
       } else getAddress(endpoint.address);
       if (!direct) {
         if (endpoint.proxy) throw Error('Unexpected direct proxy for L1 delivery');
@@ -134,4 +142,5 @@ export async function validateJoint(plan: JointPlan) {
     parent = i + 1;
   }
   for (const id of ids) if (!jointTree(plan, id).length) throw Error('Absent participant in joint EEZ trace');
+  return plan;
 }

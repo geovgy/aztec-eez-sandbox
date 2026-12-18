@@ -31,9 +31,10 @@ export function senderAddress(value: unknown): Hex | undefined {
 }
 
 export function mergeSenders(flag: Hex | undefined, file: unknown) {
+  const selected = senderAddress(flag);
   const sender = senderAddress(file);
-  if (flag && sender && flag !== sender) throw Error('--sender and the request file specify different senders');
-  return flag ?? sender;
+  if (selected && sender && selected !== sender) throw Error('--sender and the request file specify different senders');
+  return selected ?? sender;
 }
 
 export function noirAddress(noir: unknown) {

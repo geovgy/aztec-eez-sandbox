@@ -15,7 +15,8 @@ import { withEthereumReplay } from './discovery.ts';
 import { ethereum, nativeABI } from './ethereum.ts';
 import { deliveryGas, type DeliveryGas } from './gas.ts';
 import {
-  ETHEREUM, jointCommitment, jointConfig, jointPublisher, jointTree, project, validateJoint, type Crossing, type Endpoint, type JointPlan,
+  ETHEREUM, jointCommitment, jointConfig, jointPlan, jointPublisher, jointTree, project, validateJoint,
+  type Crossing, type Endpoint, type JointPlan,
 } from './joint-tree.ts';
 import { abortJoint, recoverJoint } from './joint-publisher.ts';
 import { aztecTree } from './replies.ts';
@@ -36,10 +37,11 @@ export async function withRollups<T>(run: (sessions: Sessions) => Promise<T>) {
 
 export async function registerRollupProxy(sessions: Sessions, from: number, to: number, app: Hex) {
   if (from === to || !sessions.has(from) || !sessions.has(to)) throw Error('Expected two configured Aztec rollups');
-  const proxy = await onRollup(to, () => ethereumProxyForAztec(noirAddress(app)));
+  const address = noirAddress(app);
+  const proxy = await onRollup(to, () => ethereumProxyForAztec(address));
   return onRollup(from, async () => {
     const registered = await registerEthereumProxy(sessions.get(from)!, proxy);
-    save('peer-' + proxy.toLowerCase(), { rollup: to, address: app, proxy });
+    save('peer-' + proxy.toLowerCase(), { rollup: to, address, proxy });
     return registered;
   });
 }
@@ -117,7 +119,7 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
           const expected = await onRollup(peer.rollup, () => ethereumProxyForAztec(peer.address));
           if (getAddress(m.evmApp) !== getAddress(expected)) throw Error('Peer proxy registration changed');
           source.proxy = await onRollup(chain, () => ethereumProxyForAztec(m.noirApp));
-          target = { ...peer, proxy: expected };
+          target = { ...peer, address: noirAddress(peer.address), proxy: expected };
         } else target = { rollup: ETHEREUM, address: m.evmApp };
       }
       const edge: Crossing = { parent: focus, source, target, isStatic: m.isStatic, data: m.data, gas: plan.gas };
@@ -177,14 +179,14 @@ export async function jointOutcome(sessions: Sessions, id: Hex): Promise<JointRe
   throw Error('Joint publication outcome unknown. Recover with the same operation ID: ' + id);
 }
 
-export async function publishJoint(sessions: Sessions, plan: JointPlan, windowMs = Math.max(120_000, publicationWaitMs() + 40_000)) {
+export async function publishJoint(sessions: Sessions, input: JointPlan, windowMs = Math.max(120_000, publicationWaitMs() + 40_000)) {
   if (!Number.isSafeInteger(windowMs) || windowMs <= 0) throw Error('Invalid joint publication window');
-  operationId(plan.id);
-  await validateJoint(plan);
+  operationId(input.id);
+  const plan = await validateJoint(input);
   const { ids } = jointConfig();
   const { id } = plan;
   if (shared(() => has('joint-plan-' + id))) {
-    if (!shared(() => isDeepStrictEqual(read('joint-plan-' + id), plan))) throw Error('Operation ID conflict');
+    if (!isDeepStrictEqual(jointPlan(id), plan)) throw Error('Operation ID conflict');
     return jointOutcome(sessions, id);
   }
   const commitment = jointCommitment(plan);
@@ -237,7 +239,7 @@ export async function publishJoint(sessions: Sessions, plan: JointPlan, windowMs
 export async function composeJoint(sessions: Sessions, request: JointRequest) {
   const id = operationId(request.id);
   if (shared(() => has('joint-plan-' + id))) {
-    const prior = shared(() => read('joint-plan-' + id) as JointPlan);
+    const prior = jointPlan(id);
     if (!isDeepStrictEqual(originFor(sessions, prior), originFor(sessions, request))) throw Error('Operation ID conflict');
     return jointOutcome(sessions, id);
   }

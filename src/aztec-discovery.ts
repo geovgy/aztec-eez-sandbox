@@ -86,7 +86,7 @@ export async function composeAztecBatch(az: AztecSession, calls: (AztecCall & { 
   const resolved: AztecCall[] = [];
   for (const call of calls) {
     if (call.chain === 'aztec') {
-      resolved.push(call);
+      resolved.push({ to: noirAddress(call.to), data: hexBytes(call.data, 'outer Noir calldata') });
       continue;
     }
     const proxy: AztecAddress = (await router.methods.proxy_for(BigInt(call.to)).simulate({ from: az.operator })).result;

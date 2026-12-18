@@ -95,7 +95,8 @@ async function proxyFor(noirApp: Hex) {
   });
 }
 
-export async function ethereumProxyForAztec(noirApp: Hex) {
+export async function ethereumProxyForAztec(address: Hex) {
+  const noirApp = noirAddress(address);
   const proxy = await proxyFor(noirApp);
   const registered = await ethereum().readContract({ ...composer(), functionName: 'noirForProxy', args: [proxy] });
   if (registered !== noirApp) throw Error(`No Ethereum proxy for ${noirApp}. Run ./eez register ${noirApp} first`);

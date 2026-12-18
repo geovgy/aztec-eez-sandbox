@@ -1,5 +1,6 @@
 import { recoverBundleApplication, verifyRequestInput, type RequestIdentity } from './settled-request.ts';
 import { recoverRevertedRead, recoverStaticRead, submitSignedRead } from './static-read.ts';
+import { hexBytes, noirAddress } from './custom-codec.ts';
 import { withL1Lock } from './l1-bundle.ts';
 import type { AztecSession } from './aztec.ts';
 import type { Address, Hex, TransactionSerialized } from 'viem';
@@ -192,13 +193,22 @@ export async function resumeSubmitted(az: AztecSession, id: Hex) {
   }
 }
 
+function canonicalRequest(request: RequestIdentity) {
+  // Older call lists kept mixed-case bytes32 targets inside ABI-encoded
+  // data. Compare the same bytes without weakening any other ID binding.
+  if (request && 'to' in request && request.to.length === 66) {
+    return { ...request, to: noirAddress(request.to), data: hexBytes(request.data, 'Aztec request data') };
+  }
+  return request;
+}
+
 export async function existingOperation(az: AztecSession, id: Hex, request: RequestIdentity, suppliedId: boolean, sender?: Hex) {
   if (!has('intent-' + id)) return { receipt: await reconcileMissingIntent(az, id, request, suppliedId, sender) };
   const intent = read('intent-' + id);
   const original = intent.route || intent.calls || intent.tree ? intent.request : {
     fromEthereum: intent.fromEthereum, failAfterReturn: intent.failAfterReturn,
   };
-  if (!isDeepStrictEqual(original, request)) throw Error('Operation ID conflict');
+  if (!isDeepStrictEqual(canonicalRequest(original), canonicalRequest(request))) throw Error('Operation ID conflict');
   if (sender?.length === 42 && !intent.readAnchor && !intent.bundleSender) {
     throw Error('An Ethereum sender cannot pay for a sequencer-published settlement');
   }

@@ -13,7 +13,8 @@ import { settlementInputs } from '../../src/settled-request.ts';
 import { abis } from '../../out/demo-abis.ts';
 import { checkpointWait } from '../../src/aztec.ts';
 import { noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
-import { registerProxy } from '../../src/custom.ts';
+import { ethereumProxyForAztec, registerProxy } from '../../src/custom.ts';
+import { mergeSenders } from '../../src/custom-codec.ts';
 import { ethereum, ethereumAccounts, evmWallet, nativeABI } from '../../src/ethereum.ts';
 import { composeJoint, prepareJoint, publishJoint, registerRollupProxy, withRollups } from '../../src/joint.ts';
 import { jointConfig, jointCommitment } from '../../src/joint-tree.ts';
@@ -26,6 +27,10 @@ import { expireStagedJoint } from './deadline.ts';
 const rpc = ethereum(), wallet = evmWallet();
 const { ids: [a, b], registry } = jointConfig();
 const chains = [a, b];
+function mixed(address: Hex): Hex {
+  let index = 0;
+  return address.toLowerCase().replace(/[a-f]/g, c => index++ % 2 ? c : c.toUpperCase()) as Hex;
+}
 const deployment = (id: number) => onRollup(id, () => read('deployment'));
 const counter = loadArtifact('tests/multi/noir/target/eez_joint-JointCounter.json');
 async function mined(hash: Hex) {
@@ -202,13 +207,35 @@ await withRollups(async sessions => {
   // proxy deployment and registration would require its own epoch proof.
   const focused = process.argv.includes('--one-settlement');
   const aliases = focused ? undefined : {
-    direct: (await registerRollupProxy(sessions, a, b, apps[1].noirApp)).proxy,
+    direct: (await registerRollupProxy(sessions, a, b, mixed(apps[1].noirApp))).proxy,
     reverse: (await registerRollupProxy(sessions, b, a, apps[0].noirApp)).proxy,
   };
   await threshold(2n);
   try {
     if (!aliases) return await success(via, 5);
     const { direct, reverse } = aliases;
+    const peerKey = 'peer-' + apps[1].proxy.toLowerCase();
+    const target = mixed(apps[1].noirApp);
+    assert.notEqual(target, apps[1].noirApp);
+    assert.equal(await onRollup(b, () => ethereumProxyForAztec(target)), apps[1].proxy);
+    const peer = onRollup(a, () => read(peerKey));
+    assert.equal(peer.address, apps[1].noirApp);
+    // Exercise a registration left behind by the old mixed-case writer.
+    onRollup(a, () => save(peerKey, { ...peer, address: target }));
+    const delivered = await success(direct, 3);
+    const canonical = read('joint-plan-' + delivered.id);
+    assert.equal(canonical.calls[0].target.address, apps[1].noirApp);
+    const variant = structuredClone(canonical);
+    variant.sender = mixed(variant.sender);
+    variant.to = mixed(variant.to);
+    variant.calls[0].source.address = mixed(variant.calls[0].source.address);
+    variant.calls[0].target.address = target;
+    assert.equal(mergeSenders(variant.sender, canonical.sender), canonical.sender);
+    assert.equal(jointCommitment(variant), delivered.commitment);
+    assert.deepEqual(await publishJoint(sessions, variant), delivered);
+    assert.deepEqual(await composeJoint(sessions, variant), delivered);
+    await assert.rejects(publishJoint(sessions, { ...variant, to: toHex(0, { size: 32 }) }), /canonical Aztec address/);
+    console.log('PASS mixed-case Aztec registration, existing peer, plan, sender and same-ID recovery');
     const setPath = (path: number) => wallet.writeContract({ ...relayInfo, functionName: 'setPath', args: [path] }).then(mined);
     const helperCalls = () => rpc.readContract({ address: helper, abi: abis.JointHelper, functionName: 'calls' });
     await setPath(3);
@@ -247,7 +274,6 @@ await withRollups(async sessions => {
     } finally {
       await setPath(0);
     }
-    await success(direct, 3);
     await success(reverse, 7, b);
     await success(via, 5);
     for (const chain of [...chains, 0]) {

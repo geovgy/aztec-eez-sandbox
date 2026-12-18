@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { encodeErrorResult, encodeFunctionData, parseEventLogs, toHex, type Hex } from 'viem';
 import { aztec, checkpointWait } from '../../src/aztec.ts';
-import { composeAztec, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
+import { composeAztec, composeAztecBatch, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { compose, registerProxy } from '../../src/custom.ts';
 import { ethereum, ethereumAccounts, evmWallet } from '../../src/ethereum.ts';
 import { loadArtifact } from '../../src/replies.ts';
 import { children, type TreeCall } from '../../src/call-tree.ts';
-import { artifact, has, read } from '../../src/state.ts';
+import { artifact, has, read, save } from '../../src/state.ts';
 import { staticRecovery } from './static-recovery.ts';
 
 const az = await aztec();
@@ -94,6 +94,26 @@ try {
   assert.equal(BigInt(reads2.results[0]), 24n);
   assert.deepEqual(await values(), [6n, 6n]);
   console.log('PASS nested static calls in both directions');
+
+  const readCall = { chain: 'aztec' as const, to: app.address.toString(), data: await noirCalldata('read_tree(u32)', ['4']) };
+  const upper = (address: Hex) => ('0x' + address.slice(2).toUpperCase()) as Hex;
+  const batchRead = await composeAztecBatch(az, [{ ...readCall, to: upper(readCall.to) }], undefined, upper(az.alternate.toString()));
+  assert.equal(batchRead.status, 'settled');
+  const afterBatch = await rpc.getBlock({ blockTag: 'latest' });
+  assert.deepEqual(await composeAztecBatch(az, [readCall], batchRead.id, az.alternate.toString()), batchRead);
+  // Before normalization the ABI encoder kept the original hex spelling
+  // of a bytes32 address inside the persisted account call list.
+  const legacy = read('intent-' + batchRead.id);
+  const encoded = legacy.request.data;
+  legacy.request.data = encoded.replace(readCall.to.slice(2), upper(readCall.to).slice(2));
+  assert.notEqual(legacy.request.data, encoded);
+  assert.equal(legacy.request.data.toLowerCase(), encoded);
+  save('intent-' + batchRead.id, legacy);
+  assert.deepEqual(await composeAztecBatch(az, [readCall], batchRead.id, az.alternate.toString()), batchRead);
+  const changed = { ...readCall, data: await noirCalldata('read_tree(u32)', ['3']) };
+  await assert.rejects(composeAztecBatch(az, [changed], batchRead.id, az.alternate.toString()), /Operation ID conflict/);
+  assert.equal((await rpc.getBlock({ blockTag: 'latest' })).hash, afterBatch.hash);
+  console.log('PASS Aztec call-list recovery accepts legacy mixed-case intents and rejects changed bytes', batchRead.id);
 
   const aztecStaticRates = await l2Call('static_rate_changes()', []);
   assert.equal(aztecStaticRates.status, 'settled');
