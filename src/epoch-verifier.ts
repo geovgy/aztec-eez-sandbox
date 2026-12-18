@@ -8,6 +8,7 @@ import {
 import { entryListWire, staticListWire, type ProofSystem } from './batch.ts';
 import { ethereum } from './ethereum.ts';
 import { read } from './state.ts';
+import { checkProofClock, type ProofClock } from './proof-timing.ts';
 
 export const honkCodeHash = '0xf02532541c25f9b058c375e5cf39d0532fa136a3c879393a622b3e1d4f219b59';
 export const verifierABI = parseAbi(['function verify(bytes proof, bytes32[] inputs) view returns (bool)']);
@@ -30,17 +31,15 @@ export function epochEvidence(proof: Proof, inputs: RootRollupPublicInputs): Evi
 export function checkpointEvidence(checkpoint: bigint, previous: Hex, archive: Hex) {
   const network = read('network');
   if (network.proofMode === 'mock') return;
-  const record = read('proof-' + archive) as {
-    mode: string; archive: Hex; previous: Hex; checkpoint: number;
-    start: number; elapsedMs: number; window: number; evidence?: Evidence;
+  const record = read('proof-' + archive) as ProofClock & {
+    previous: Hex; checkpoint: number; evidence?: Evidence;
   };
   if (record.mode !== network.proofMode || record.archive !== archive || record.previous !== previous ||
       BigInt(record.checkpoint) !== checkpoint || !!record.evidence !== (record.mode === 'native') ||
-      record.window !== network.proofWindowMs || !Number.isSafeInteger(record.start) ||
-      record.start > Date.now() || record.elapsedMs >= record.window || !Number.isSafeInteger(record.elapsedMs)) {
+      record.window !== network.proofWindowMs) {
     throw Error('Missing or mismatched epoch evidence for checkpoint ' + checkpoint);
   }
-  if (Date.now() >= record.start + record.window) throw Error('Aztec proof missed its publication window');
+  checkProofClock(record);
   return record;
 }
 

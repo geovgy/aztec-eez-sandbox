@@ -7,6 +7,7 @@ import {
 import { abis } from '../out/demo-abis.ts';
 import { proveBatch, updatesWire, type ProofSystem, type Selection } from './batch.ts';
 import { checkpointEvidence, epochSystem } from './epoch-verifier.ts';
+import { publicationTiming } from './proof-timing.ts';
 import { ethereum, ethereumAccount, nativeABI, sandboxSigner, evmWallet } from './ethereum.ts';
 import { verifyEthereumTrace } from './evm-trace.ts';
 import { jointCommitment, jointConfig, jointLookup, jointOutcomes, jointPlan, jointPublisher, jointTree, participantIds, validateJoint, ETHEREUM, type JointPlan } from './joint-tree.ts';
@@ -203,9 +204,13 @@ async function publish(plan: JointPlan, txs: Staged[]): Promise<JointResult> {
   const data = l1 ? encodeFunctionData({ abi, functionName: 'enqueue', args: [id, anchors, commitment, batch, app] })
     : encodeFunctionData({ abi, functionName: 'settle', args: [id, anchors, commitment, batch] });
   const account = await jointPublisher();
+  // Capture the original clocks once. A retry or fee replacement cannot
+  // move the inclusion deadline while the signed proposals are waiting.
+  const clocks = lookup || read('network').proofMode === 'mock' ? [] : anchors.map(a =>
+    onRollup(Number(a.rollupId), () => checkpointEvidence(a.checkpoint, a.previous, a.archive)!));
   function checkTime() {
     if (Date.now() >= read('joint-window-' + id).deadline) throw Error('Joint publication deadline expired');
-    if (!lookup) for (const a of anchors) onRollup(Number(a.rollupId), () => checkpointEvidence(a.checkpoint, a.previous, a.archive));
+    if (clocks.length) return publicationTiming(clocks);
   }
   return candidateBlock(async ({ initial, submit, mine }) => {
     // Each Aztec proposal has its own EIP-4844 sidecar and indexes it

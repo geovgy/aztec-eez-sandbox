@@ -9,6 +9,7 @@ import { createTestClient, http, keccak256, parseTransaction, serializeTransacti
   type Hex, type TransactionSerialized } from 'viem';
 import { foundry } from 'viem/chains';
 import { ethereum } from './ethereum.ts';
+import type { PublicationTiming } from './proof-timing.ts';
 import { group, has, read, save, shared } from './state.ts';
 
 const journal = 'candidate-block';
@@ -17,7 +18,7 @@ type Candidate = {
   automine: boolean;
   initial: Hex;
   snapshot?: Hex;
-  accepted?: { hash: Hex; number: string };
+  accepted?: { hash: Hex; number: string; timing?: PublicationTiming };
   staged: Hex[];
 };
 const record = (c: Candidate) => shared(() => save(journal, c));
@@ -64,6 +65,12 @@ export async function recoverCandidate() {
           c.staged.some((hash, i) => hash !== canonical.transactions[i])) {
         throw Error('The accepted L1 block is no longer canonical');
       }
+      // The timing belongs to the confirmed block. Recovery after a
+      // crash saves the original decision time, not the recovery time.
+      const { timing } = c.accepted;
+      if (timing) shared(() => save('publication-' + canonical.hash, {
+        ...timing, block: String(canonical.number), hash: canonical.hash, transactions: c.staged,
+      }));
     } else if (c.snapshot) {
       // A previous process may already have reverted the snapshot. Check
       // the actual head and pool instead of relying on the RPC result.
@@ -88,10 +95,11 @@ export async function candidateBlock<T>(run: (block: {
   initial: { gasLimit: bigint; baseFeePerGas: bigint | null; hash: Hex; timestamp: bigint; number: bigint };
   submit: (raw: TransactionSerialized) => Promise<Hex>;
   mine: () => Promise<void>;
-}) => Promise<T>, checkWindow: () => void = () => {}) {
-  checkWindow();
+}) => Promise<T>, checkWindow: () => PublicationTiming | void = () => {}) {
+  const preparation = checkWindow();
   const rpc = ethereum(), test = anvil();
   const initial = await rpc.getBlock({ blockTag: 'latest' });
+  if (preparation && preparation.parentBlock !== initial.hash) throw new CandidateRejected('Prepared proof has a stale L1 parent');
   const c: Candidate = { l1: read('network').l1, automine: await test.getAutomine(), initial: initial.hash, staged: [] };
   if (shared(() => has(journal))) throw Error('Unreconciled Anvil candidate');
   record(c);
@@ -119,8 +127,8 @@ export async function candidateBlock<T>(run: (block: {
     const head = await rpc.getBlock({ blockTag: 'latest' });
     if (head.parentHash !== c.initial || !c.staged.length || head.transactions.length !== c.staged.length ||
         c.staged.some((hash, i) => head.transactions[i] !== hash)) throw Error('Candidate inclusion or order mismatch');
-    checkWindow();
-    c.accepted = { hash: head.hash, number: String(head.number) };
+    const timing = checkWindow();
+    c.accepted = { hash: head.hash, number: String(head.number), ...(timing && { timing }) };
     record(c);
     return result;
   } catch (error) {

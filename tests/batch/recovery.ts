@@ -10,6 +10,7 @@ import { createTestClient, http, toBlobs, zeroHash, type Hex, type TransactionSe
 import { deployer, ethereum, evmWallet } from '../../src/ethereum.ts';
 import { candidateBlock, PublicationUncertain, readCommittedHead, withL1Lock } from '../../src/candidate-block.ts';
 import { has, read, save } from '../../src/state.ts';
+import { publicationTiming } from '../../src/proof-timing.ts';
 
 export async function testRecovery() {
   const network = read('network');
@@ -113,11 +114,17 @@ export async function testRecovery() {
   interrupt('accepted', blob);
   const accepted = read('candidate-block');
   const head = await latest();
+  // Simulate a crash after accepting this block with a completed proof
+  // clock. A delayed receipt must keep that original acceptance time.
+  const timing = publicationTiming([{ mode: 'simulate', archive: zeroHash, parentBlock: head.parentHash,
+    start: 100, elapsedMs: 11, window: 72_000 }], 212);
+  accepted.accepted.timing = timing;
   assert.equal(head.transactions.length, 1);
   assert.equal(head.transactions[0], accepted.staged[0]);
   const expectUnknown = async () => {
     await assert.rejects(withL1Lock(async () => {}), PublicationUncertain);
     assert.equal(has('candidate-block'), true);
+    assert.equal(has('publication-' + head.hash), false);
   };
   // Use a port from a test-owned socket, now closed, to simulate an
   // unreachable Anvil without sending requests to another service.
@@ -140,5 +147,8 @@ export async function testRecovery() {
   save('candidate-block', accepted);
   assert.equal(await test.getAutomine(), false);
   await withL1Lock(() => idle(head.hash, initialMining));
-  console.log('PASS an accepted journal survives unavailable RPC and canonical mismatches, then recovers without resubmission');
+  assert.deepEqual(read('publication-' + head.hash), {
+    ...timing, hash: head.hash, block: String(head.number), transactions: head.transactions,
+  });
+  console.log('PASS an accepted journal survives unavailable RPC and canonical mismatches, then recovers the original timing without resubmission');
 }

@@ -1,5 +1,6 @@
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import { checkpointEvidence } from './epoch-verifier.ts';
+import { publicationTiming } from './proof-timing.ts';
 import { decodeFunctionData, getAbiItem, parseEventLogs, toFunctionSelector, type Hex, type TransactionReceipt, type TransactionSerialized } from 'viem';
 import { foundry } from 'viem/chains';
 import { candidateBlock, withL1Lock } from './candidate-block.ts';
@@ -46,7 +47,7 @@ function checkEpochSubmission(to: string | null, data?: Hex) {
       epoch.proof !== (record.evidence?.proof ?? '0x')) throw Error('Epoch publication differs from the sealed proof');
   return {
     checkWindow() {
-      if (Date.now() >= record.start + record.window) throw Error('Aztec proof missed its publication window');
+      return publicationTiming([record]);
     },
     verify(receipt: TransactionReceipt) {
       verifyEpochInclusion(receipt, native, epoch.end, record.archive);

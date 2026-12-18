@@ -20,7 +20,8 @@ import type { MerkleTreeWriteOperations, ServerCircuitProver } from '@aztec-labs
 import { CheckpointConstantData } from '@aztec-labs/stdlib/rollup';
 import type { ProcessedTx, Tx } from '@aztec-labs/stdlib/tx';
 import { epochEvidence, verifyEpoch } from './epoch-verifier.ts';
-import { deployer } from './ethereum.ts';
+import { deployer, ethereum } from './ethereum.ts';
+import type { Hex } from 'viem';
 import { nativeConfig, proofMode, proofWindow, proofWorkerLock, proverId } from './proof-config.ts';
 import { read, save } from './state.ts';
 
@@ -38,12 +39,16 @@ export async function proveCheckpoint(checkpoint: Checkpoint, source: L2BlockSou
   if (mode === 'mock') throw Error('A native proof cannot be generated in mock mode');
   // Release the worker before either publisher waits for its counterpart.
   const lock = proofWorkerLock();
+  // Pin the candidate before waiting for a shared prover. An intervening
+  // L1 block invalidates the prepared bundle even if its roots still match.
+  const start = Date.now();
+  const { hash: parentBlock } = await ethereum().getBlock({ blockTag: 'latest' });
   return withProofWindow(proofWindow(), timing =>
-    buildEpoch(checkpoint, source, epoch, context, mode, timing, !!lock), guard, lock);
+    buildEpoch(checkpoint, source, epoch, context, mode, timing, !!lock, parentBlock), guard, lock, start);
 }
 
 async function buildEpoch(checkpoint: Checkpoint, source: L2BlockSource, epoch: EpochNumber, context: ProofContext,
-  mode: 'native' | 'simulate', { start, window, signal, remaining }: ProofWindow, serial: boolean) {
+  mode: 'native' | 'simulate', { start, window, signal, remaining }: ProofWindow, serial: boolean, parentBlock: Hex) {
   const { worldState, fork, previousInboxRollingHash, streamingBundle, buildResult } = context;
   const [block] = checkpoint.blocks;
   if (checkpoint.blocks.length !== 1 || (await source.getCheckpoints({ epoch })).length) {
@@ -111,7 +116,7 @@ async function buildEpoch(checkpoint: Checkpoint, source: L2BlockSource, epoch: 
     }
     const elapsedMs = Date.now() - start;
     remaining();
-    save('proof-' + p.endArchiveRoot.toString(), { mode, elapsedMs, window, start, evidence,
+    save('proof-' + p.endArchiveRoot.toString(), { mode, elapsedMs, window, start, parentBlock, evidence,
       previous: p.previousArchiveRoot.toString(), archive: p.endArchiveRoot.toString(), checkpoint: checkpoint.number });
     return {
       start: BigInt(checkpoint.number), end: BigInt(checkpoint.number),

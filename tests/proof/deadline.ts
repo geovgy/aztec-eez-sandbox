@@ -5,8 +5,34 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { withFileLock } from '../../src/lock.ts';
+import { toHex, zeroHash } from 'viem';
+import { SLOT_MS, publicationTiming, type ProofClock } from '../../src/proof-timing.ts';
 import { fileProof } from '../../src/file-prover.ts';
 import { proofInstance, proofSignal, withProofWindow } from '../../src/proof-window.ts';
+
+// Keep the original cutoff, even if the prover has only just finished.
+// A longer private experiment still has a single slot to consume proofs.
+assert.equal(SLOT_MS, 72_000);
+const first: ProofClock = { mode: 'native', archive: toHex(1, { size: 32 }), parentBlock: zeroHash,
+  start: 100, elapsedMs: SLOT_MS - 1, window: SLOT_MS };
+assert.equal(publicationTiming([first], 100 + SLOT_MS - 1).withinSlot, true);
+assert.throws(() => publicationTiming([first], 100 + SLOT_MS), /publication window/);
+const early = { ...first, window: 7_200_000, elapsedMs: 1_420_000 };
+const late = { ...early, archive: toHex(2, { size: 32 }), start: 125, elapsedMs: 2_950_000 };
+const ready = late.start + late.elapsedMs;
+const report = publicationTiming([early, late], ready + SLOT_MS - 1);
+assert.equal(report.deadline, ready + SLOT_MS);
+assert.equal(report.withinSlot, false);
+assert.equal(report.inclusionMs, SLOT_MS - 1);
+assert.equal(report.preparationMs, ready - early.start);
+assert.equal(report.totalMs, report.inclusionMs + report.preparationMs);
+assert.throws(() => publicationTiming([early, late], ready + SLOT_MS), /builder inclusion window/);
+assert.throws(() => publicationTiming([early, late], ready - 1), /Invalid sealed/);
+assert.throws(() => publicationTiming([{ ...early, elapsedMs: -1 }], ready), /Invalid sealed/);
+assert.throws(() => publicationTiming([early, { ...late, parentBlock: early.archive }], ready), /context/);
+assert.throws(() => publicationTiming([early, { ...late, mode: 'simulate' }], ready), /context/);
+assert.throws(() => publicationTiming([{ ...early, window: ready - early.start }, late], ready), /publication window/);
+console.log('PASS strict and extended budgets keep the earliest cutoff and one immutable slot after the last proof');
 
 // Use a deliberately unresponsive executable. No test proof is produced
 // or accepted. Expiry must interrupt the active job inside the SDK queue.

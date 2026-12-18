@@ -39,6 +39,7 @@ help:
 	  'make test-proof' 'Verify an Aztec release proof and EEZ attestation on Anvil' \
 	  'make test-circuits' 'Exercise live circuit inputs and the publication deadline' \
 	  'make test-native-workers' 'Interrupt and restart the native Aztec prover' \
+	  'make test-native-timing' 'Measure fresh native proof preparation and builder inclusion for one EEZ call' \
 	  'make test-native' 'Generate and verify fresh proofs on a private Linux network' \
 	  'make test-native-joint' 'Settle one nested call using fresh proofs from two rollups' \
 	  'make test-parity' 'Check delivery gas, wire bounds and upstream rollback tables' \
@@ -171,7 +172,7 @@ test-proof: build
 	bash scripts/epoch-fixture.sh
 	@set -eu; EEZ_STATE=$$(mktemp -d "$(CURDIR)/.state/proof-XXXXXX"); export EEZ_STATE; node tests/proof/test.ts
 
-.PHONY: test-circuits test-native test-native-workers
+.PHONY: test-circuits test-native test-native-workers test-native-timing
 test-circuits: build
 	mkdir -p .state
 	bash scripts/test-circuits.sh
@@ -186,8 +187,13 @@ test-native-workers: build
 	  node --import ./src/node-hooks.ts tests/proof/worker.ts
 
 test-native-joint: test-native-workers
-test-native: test-native-workers
+test-native test-native-timing: test-native-workers
 	@set -eu; mkdir -p .state; EEZ_RUN_DIR=$$(mktemp -d "$(CURDIR)/.state/native-XXXXXX"); \
 	  export EEZ_RUN_DIR EEZ_ROLLUPS=1 EEZ_PROOF_MODE=native; \
+	  echo "Native run directory $$EEZ_RUN_DIR"; \
 	  trap 'bash scripts/network.sh down' EXIT; \
-	  bash scripts/network.sh up; node src/e2e.ts
+	  if ! bash scripts/network.sh up; then \
+	    for record in "$$EEZ_RUN_DIR"/active/rejected-*.json; do [[ ! -f "$$record" ]] || cat "$$record" >&2; done; \
+	    exit 1; \
+	  fi; \
+	  node $(if $(filter test-native-timing,$@),tests/proof/native-timing.ts,src/e2e.ts)

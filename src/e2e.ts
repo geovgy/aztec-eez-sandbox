@@ -11,6 +11,7 @@ import {
 } from 'viem';
 import { aztec } from './aztec.ts';
 import { verifyEpoch } from './epoch-verifier.ts';
+import { verifyTiming } from '../tests/proof/measure.ts';
 import { ethereum, evmWallet, settlementABI, nativeABI } from './ethereum.ts';
 import {
   values,
@@ -94,6 +95,7 @@ try {
         assert.equal(record.window, proofWindowMs);
         assert.ok(record.elapsedMs > 0 && record.elapsedMs < proofWindowMs);
         assert.equal(!!record.evidence, nativeProof);
+        verifyTiming(await rpc.getBlock({ blockNumber: BigInt(success.ethereumBlock) }), [record]);
         if (nativeProof) {
           assert.equal(record.evidence.proof, epoch.proof);
           await verifyEpoch(epochVerifier, domain, record.evidence);

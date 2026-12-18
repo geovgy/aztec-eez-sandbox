@@ -10,7 +10,7 @@ import {
 import { deployer, ethereum, multicall, settlementABI } from '../../src/ethereum.ts';
 import { sendPublisherTransaction, withL1Lock } from '../../src/l1-bundle.ts';
 import { settlementInputs } from '../../src/settled-request.ts';
-import { artifact, has, read, stateDir } from '../../src/state.ts';
+import { artifact, has, read, save, stateDir } from '../../src/state.ts';
 
 const { native, proofMode } = read('network');
 assert.equal(proofMode, 'simulate');
@@ -89,6 +89,13 @@ try {
   }
   const changed = encodeFunctionData({ abi, functionName: 'submitEpochRootProof', args: [{ ...epoch, proof: '0x01' }] });
   await assert.rejects((await signed([propose, changed]))(), /differs from the sealed proof/);
+  await assert.rejects(replay(), /stale L1 parent/);
+  assert.equal(has('candidate-block'), false);
+  console.log('PASS a previously prepared native transaction cannot publish at a different L1 parent');
+
+  // Change only the test record's parent so this consumed proposal can
+  // also exercise the independent receipt and expiry guards.
+  save('proof-' + record.archive, { ...record, parentBlock: head.hash });
   await assert.rejects(replay(), /Missing native proposal or verified proof/);
   assert.equal((await rpc.getBlock({ blockTag: 'latest' })).hash, head.hash);
   console.log('PASS missing, reordered, duplicate and substituted proof calls rejected even if the outer receipt succeeds');
@@ -106,5 +113,6 @@ try {
   assert.equal(has('candidate-block'), false);
   console.log('PASS expiry while waiting for the builder and on resubmission leaves the head and nonce unchanged');
 } finally {
+  save('proof-' + record.archive, record);
   mock.timers.reset();
 }

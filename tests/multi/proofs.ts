@@ -12,7 +12,8 @@ import { abis } from '../../out/demo-abis.ts';
 import { epochEnvelope as envelope, honkCodeHash, requireHonk, verifierABI } from '../../src/epoch-verifier.ts';
 import { ethereum, ethereumAccount } from '../../src/ethereum.ts';
 import { candidateBlock, verifyEpochInclusion, withL1Lock } from '../../src/l1-bundle.ts';
-import { has, read, root, stateDir } from '../../src/state.ts';
+import { verifyTiming } from '../proof/measure.ts';
+import { has, onRollup, read, root, stateDir } from '../../src/state.ts';
 import { ETHEREUM, jointLookup, jointPlan, participantIds } from '../../src/joint-tree.ts';
 
 const verify = parseAbi(['function verify(bytes proof,bytes32 input) view returns (bool)']);
@@ -43,7 +44,8 @@ export async function verifyMinedJoint(input: MinedJoint) {
   assert.equal(posting.to?.toLowerCase(), input.joint.toLowerCase());
   const blockNumber = posting.blockNumber;
   assert.ok(blockNumber);
-  assert.deepEqual((await rpc.getBlock({ blockNumber })).transactions, input.hashes);
+  const block = await rpc.getBlock({ blockNumber });
+  assert.deepEqual(block.transactions, input.hashes);
   const joint = { address: input.joint, abi: abis.JointSettlement, blockNumber };
   const registry = await rpc.readContract({ ...joint, functionName: 'registry' });
   const posted = decodeFunctionData({ abi: abis.JointSettlement, data: posting.input });
@@ -52,6 +54,9 @@ export async function verifyMinedJoint(input: MinedJoint) {
   const [id, anchors, , batch] = posted.args;
   assert.equal(input.hashes.length, (lookup ? 0 : anchors.length) + (ethereumOrigin ? 3 : 1));
   assert.equal(id, input.id);
+  if (!lookup && read('network').proofMode !== 'mock') {
+    verifyTiming(block, anchors.map(a => onRollup(Number(a.rollupId), () => read('proof-' + a.archive))));
+  } else assert.equal(has('publication-' + block.hash), false);
   const trace: Call = await rpc.transport.request({ method: 'debug_traceTransaction',
     params: [hash, { tracer: 'callTracer' }] });
   assert.equal(trace.error, undefined);
@@ -113,7 +118,14 @@ export async function replayMinedJoint(mined: MinedJoint, blockHash: Hex, commit
   const posting: Hex = await rpc.transport.request({ method: 'eth_getRawTransactionByHash', params: [mined.hashes.at(-1)!] });
   const ids = participantIds(jointPlan(mined.id));
   const raw = [...ids.map(chain => read('joint-tx-' + mined.id + '-' + chain).raw), posting];
-  const input = JSON.stringify({ ...mined, parent: String(head.number - 1n), parentHash: head.parentHash,
+  const clocks = read('network').proofMode === 'mock' ? [] : ids.map(chain => {
+    const { anchor } = read('joint-tx-' + mined.id + '-' + chain);
+    return onRollup(chain, () => {
+      const { mode, archive, parentBlock, start, window, elapsedMs } = read('proof-' + anchor.archive);
+      return { mode, archive, parentBlock, start, window, elapsedMs };
+    });
+  });
+  const input = JSON.stringify({ ...mined, clocks, parent: String(head.number - 1n), parentHash: head.parentHash,
     timestamp: String(head.timestamp), commitment, raw });
   const output = execFileSync(process.execPath, ['--import', join(root, 'src/node-hooks.ts'),
     join(root, 'tests/multi/replay.ts')], {

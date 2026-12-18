@@ -62,11 +62,11 @@ export function serialProofJobs<T extends object>(prover: T) {
 }
 
 export async function withProofWindow<T>(window: number, run: (timing: ProofWindow) => Promise<T>,
-  guard?: () => void, workerLock?: string) {
-  const start = Date.now(), controller = new AbortController();
+  guard?: () => void, workerLock?: string, start = Date.now()) {
+  const controller = new AbortController();
   const { signal } = controller;
   const expire = () => controller.abort(Error('Aztec proof missed its publication window'));
-  const timer = setTimeout(expire, window);
+  const timer = setTimeout(expire, Math.max(0, start + window - Date.now()));
   // Another publisher can reject the joint request before this rollup
   // finishes. Stop proving promptly, even while waiting for a worker.
   function checkJoint() {

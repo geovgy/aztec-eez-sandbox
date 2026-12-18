@@ -3,6 +3,7 @@ import { accessSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { deployer } from './ethereum.ts';
+import { SLOT_MS } from './proof-timing.ts';
 import { group, has, read, stateDir } from './state.ts';
 
 export const proverId = EthAddress.fromString(deployer.address);
@@ -14,7 +15,7 @@ export function proofMode() {
 }
 
 export function proofWindow() {
-  const window = Number(process.env.EEZ_PROOF_WINDOW_MS ?? 72_000);
+  const window = Number(process.env.EEZ_PROOF_WINDOW_MS ?? SLOT_MS);
   if (!Number.isSafeInteger(window) || window < 1 || window > 2_147_483_647) throw Error('Invalid EEZ_PROOF_WINDOW_MS');
   return window;
 }

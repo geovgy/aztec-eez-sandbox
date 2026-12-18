@@ -1,12 +1,21 @@
 name: Local composer
 
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      native_timing:
+        description: Native timing trial (replaces the usual suites for this manual run)
+        type: choice
+        default: 'off'
+        options: ['off', 'strict', 'measure']
 
 permissions:
   contents: read
 
 jobs:
   demo:
+    if: github.event_name == 'push' || inputs.native_timing == 'off'
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +108,7 @@ jobs:
           git diff --exit-code --ignore-submodules=none
 
   parity:
+    if: github.event_name == 'push' || inputs.native_timing == 'off'
     strategy:
       fail-fast: false
       matrix:
@@ -114,3 +124,34 @@ jobs:
         run: make ${{ matrix.checks }}
       - name: Check the reference and tracked files
         run: git diff --exit-code --ignore-submodules=none
+
+  native-timing:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_timing != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      EEZ_PROOF_WINDOW_MS: ${{ inputs.native_timing == 'strict' && '72000' || '1200000' }}
+      LOG_LEVEL: info
+      BB_MSM_LEGACY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Run a fresh native deployment and application call
+        run: |
+          nproc
+          free -h
+          make test-native-timing
+      - name: Report the total and inclusion times
+        if: always()
+        shell: bash
+        run: |
+          shopt -s nullglob
+          echo "Checkpoint budget $EEZ_PROOF_WINDOW_MS ms" >> "$GITHUB_STEP_SUMMARY"
+          for log in .state/native-*/active/network.log; do
+            grep -E 'Generated proof for|EEZ rejected unpublished|Error running operation' "$log" | cut -c1-200 || true
+          done
+          for file in .state/native-*/active/{publication,rejected}-*.json; do
+            jq -c '{block,preparationMs,inclusionMs,totalMs,withinSlot,reason}' "$file" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
