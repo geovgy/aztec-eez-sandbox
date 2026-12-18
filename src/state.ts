@@ -15,7 +15,7 @@ export const root = fileURLToPath(new URL('../', import.meta.url));
 const home = resolve(
   process.env.EEZ_STATE ?? join(process.env.EEZ_RUN_DIR ?? join(root, '.state'), 'active'),
 );
-// Publishers are separate processes. The CLI can use both nodes concurrently.
+// Publishers are separate processes. The CLI can use several nodes concurrently.
 // Each wallet, mapping, outbox and trace belongs to exactly one rollup.
 const selected = new AsyncLocalStorage<string>();
 export const group = resolve(process.env.EEZ_GROUP ?? home);
@@ -24,13 +24,21 @@ export const stateDir = () => selected.getStore() ?? home;
 export function shared<T>(fn: () => T): T {
   return selected.run(group, fn);
 }
+// Slots describe local directories, never assume the registry assigns ID = slot + 1.
+export function nodePath(slot: number) {
+  if (!Number.isSafeInteger(slot) || slot < 0) throw Error('Invalid Aztec node slot');
+  return slot === 0 ? '.' : slot === 1 ? 'peer' : 'peer-' + slot;
+}
+export function onNode<T>(slot: number, fn: () => T): T {
+  return selected.run(join(group, nodePath(slot)), fn);
+}
 export function onRollup<T>(id: number, fn: () => T): T {
-  const path = shared(() => read('rollups'))[id]?.path;
-  if (!Number.isSafeInteger(id) || id <= 0 || !['.', 'peer'].includes(path)) {
+  const row = shared(() => read('rollups'))[id];
+  if (!Number.isSafeInteger(id) || id <= 0 || !row || row.path !== nodePath(row.slot)) {
     throw Error('Unknown EEZ rollup ' + id);
   }
-  return selected.run(join(group, path), () => {
-    if (rollupId() !== BigInt(id)) throw Error('EEZ rollup configuration changed');
+  return onNode(row.slot, () => {
+    if (rollupId() !== BigInt(id) || read('network').slot !== row.slot) throw Error('EEZ rollup configuration changed');
     return fn();
   });
 }

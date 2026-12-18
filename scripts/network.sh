@@ -56,10 +56,4 @@ node --input-type=module -e '
 '
 exec 8>"$run_dir/operation.lock"
 flock 8
-node src/deploy.ts
-if [[ -s "$run_dir/active/peer/network.json" ]]; then
-  EEZ_STATE="$run_dir/active/peer" EEZ_GROUP="$run_dir/active" node src/deploy.ts
-elif [[ ${EEZ_ROLLUPS:-1} == 2 ]]; then
-  echo 'The active network has one rollup. Start a fresh EEZ_RUN_DIR with EEZ_ROLLUPS=2' >&2
-  exit 1
-fi
+node src/run-nodes.ts src/deploy.ts

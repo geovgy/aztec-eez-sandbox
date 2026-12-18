@@ -59,7 +59,7 @@ export async function sendPublisherTransaction(raw: TransactionSerialized, reque
   if (!has('network')) return fallback();
   const deployed = has('deployment') && read('network').customProtocolVersion >= 7;
   const epoch = checkEpochSubmission(request.to ?? null, request.data);
-  if (deployed && read('network').count === 2 && request.data) {
+  if (deployed && read('network').count > 1 && request.data) {
     const { jointPosting } = await import('./joint-publisher.ts');
     const sent = jointPosting(raw, request.to ?? null, request.data);
     if (sent) return sent;

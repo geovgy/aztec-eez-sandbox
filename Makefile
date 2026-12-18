@@ -33,6 +33,7 @@ help:
 	  'make test-e2e' 'Run the sandbox end-to-end tests' \
 	  'make multi-up' 'Start two Aztec nodes sharing one L1 and registry' \
 	  'make test-multi' 'Test joint roots, direct and nested delivery, rejection and replay' \
+	  'make test-multi-many' 'Settle a three-rollup chain, then strict subsets on the same L1' \
 	  'make test-multi-sim' 'Simulate both provers and expire a partially staged joint request' \
 	  'make test-batch' 'Exercise EEZ lifecycle, EIP-4844 and proof thresholds' \
 	  'make test-proof' 'Verify an Aztec release proof and EEZ attestation on Anvil' \
@@ -82,10 +83,7 @@ eez-up: network-up
 	cd custom-router && aztec compile
 	cd discovery-router && aztec compile
 	cd ethereum-proxy && aztec compile
-	flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts up
-	@if [[ -s "$(EEZ_RUN_DIR)/active/peer/network.json" ]]; then \
-	  EEZ_GROUP="$(EEZ_RUN_DIR)/active" EEZ_STATE="$(EEZ_RUN_DIR)/active/peer" \
-	  flock "$(EEZ_RUN_DIR)/operation.lock" node src/custom-cli.ts up; fi
+	flock "$(EEZ_RUN_DIR)/operation.lock" node src/run-nodes.ts src/custom-cli.ts up
 
 eez-deploy: eez-up
 	cd "$$APP/noir" && aztec compile
@@ -130,9 +128,18 @@ test-parity: build
 	  $(MAKE) eez-up; \
 	  flock "$$EEZ_RUN_DIR/operation.lock" node tests/parity/test.ts
 
-.PHONY: multi-up test-multi test-multi-sim test-native-joint test-batch
-multi-up: export EEZ_ROLLUPS=2
+.PHONY: multi-up test-multi test-multi-many test-multi-sim test-native-joint test-batch
+multi-up: export EEZ_ROLLUPS ?= 2
 multi-up: eez-up
+
+test-multi-many: export EEZ_ROLLUPS ?= 3
+test-multi-many: build
+	cd tests/multi/noir && aztec compile
+	@set -eu; mkdir -p .state; EEZ_RUN_DIR=$$(mktemp -d "$(CURDIR)/.state/many-XXXXXX"); export EEZ_RUN_DIR; \
+	  trap 'bash scripts/network.sh down' EXIT; \
+	  $(MAKE) multi-up; \
+	  flock "$$EEZ_RUN_DIR/operation.lock" node tests/multi/many.ts; \
+	  node tests/multi/deployment.ts --after-settlement
 
 test-multi-sim:
 	EEZ_PROOF_MODE=simulate EEZ_SERIAL_PROVER=1 EEZ_PROOF_WINDOW_MS=180000 $(MAKE) test-multi

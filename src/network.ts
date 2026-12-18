@@ -16,10 +16,19 @@ import { createPublicClient, http, keccak256 } from 'viem';
 import { epochDomain, honkCodeHash } from './epoch-verifier.ts';
 import { nativeConfig, proofMode, proofWindow } from './proof-config.ts';
 import { CUSTOM_PROTOCOL_VERSION } from './limits.ts';
-import { group, save } from './state.ts';
+import { group, nodePath, save } from './state.ts';
 
-const count = process.env.EEZ_ROLLUPS ?? '1';
-if (count !== '1' && count !== '2') throw Error('EEZ_ROLLUPS must be 1 or 2');
+// Keep the original peer on account 6 and reserve 7 for the joint posting.
+// Every other peer needs a separate funded publisher for same-block nonces.
+const wallets = ethereumAccounts();
+const sequencers = [wallets[6], ...wallets.slice(8)];
+const count = Number(process.env.EEZ_ROLLUPS ?? 1);
+if (!Number.isInteger(count) || count < 1 || count > 1 + sequencers.length) {
+  throw Error('EEZ_ROLLUPS must fit the local funded sequencer accounts (1–' + (1 + sequencers.length) + ')');
+}
+const sharedL1 = process.env.EEZ_SHARED_L1;
+const slot = sharedL1 ? Number(process.env.EEZ_NODE_SLOT) : 0;
+if (sharedL1 && (!Number.isInteger(slot) || slot < 1 || slot >= count)) throw Error('Invalid peer slot');
 const accounts = await getInitialTestAccountsData();
 const fundedAddresses = accounts.map(a => a.address);
 const mode = proofMode();
@@ -29,16 +38,15 @@ const config = {
   ...(mode === 'native' ? nativeConfig() : {}),
   ...(mode === 'mock' ? {} : { aztecEpochDuration: 1 }),
 };
-const sharedL1 = process.env.EEZ_SHARED_L1;
 async function peerNetwork(l1RpcUrl: string) {
   if (new URL(l1RpcUrl).hostname !== '127.0.0.1') throw Error('Expected loopback Anvil');
   const { createLocalNetwork } = await import('@aztec-labs/aztec');
   // Separate L1 nonces, genesis archives, native rollup contracts and PXEs.
-  const key = ('0x' + Buffer.from(ethereumAccounts()[6].getHdKey().privateKey!).toString('hex')) as `0x${string}`;
+  const key = ('0x' + Buffer.from(sequencers[slot - 1].getHdKey().privateKey!).toString('hex')) as `0x${string}`;
   const peer = await createLocalNetwork({
     ...config, l1RpcUrls: [l1RpcUrl], testAccounts: false,
     prefundAddresses: fundedAddresses.map(a => a.toString()),
-    initialAccountFeeJuice: new Fr(10n ** 23n + 1n),
+    initialAccountFeeJuice: new Fr(10n ** 23n + BigInt(slot)),
     validatorPrivateKeys: new SecretValue([key]),
     sequencerPublisherPrivateKeys: [new SecretValue(key)],
   }, () => {});
@@ -46,16 +54,17 @@ async function peerNetwork(l1RpcUrl: string) {
 }
 const net = sharedL1 ? await peerNetwork(sharedL1) : await setupLocalNetwork({ fundedAddresses, config });
 let server: Awaited<ReturnType<typeof startHttpRpcServer>> | undefined;
-let peer: ChildProcess | undefined;
+const peers: ChildProcess[] = [];
 let stopping = false;
 async function stop(code = 0) {
   if (stopping) return;
   stopping = true;
-  if (peer && peer.exitCode === null && peer.signalCode === null) {
+  await Promise.all(peers.map(async peer => {
+    if (peer.exitCode !== null || peer.signalCode !== null) return;
     const exited = once(peer, 'exit');
     peer.kill('SIGTERM');
     await exited;
-  }
+  }));
   server?.close();
   await net.stop();
   process.exit(code);
@@ -78,10 +87,14 @@ try {
     createNamespacedSafeJsonRpcServer(services, { http200OnError: false }),
     { host: '127.0.0.1', port: 0 },
   );
-  if (count === '2' && !sharedL1) {
-    peer = fork(new URL(import.meta.url), [], { env: {
-      ...process.env, EEZ_GROUP: group, EEZ_STATE: join(group, 'peer'), EEZ_SHARED_L1: net.l1RpcUrl,
+  // Serialize genesis transactions on the shared Anvil, then let the
+  // separate sequencers run concurrently.
+  for (let i = 1; !sharedL1 && i < count; i++) {
+    const peer = fork(new URL(import.meta.url), [], { env: {
+      ...process.env, EEZ_GROUP: group, EEZ_STATE: join(group, nodePath(i)), EEZ_SHARED_L1: net.l1RpcUrl,
+      EEZ_NODE_SLOT: String(i),
     } });
+    peers.push(peer);
     peer.once('exit', () => void stop(1));
     await once(peer, 'message');
   }
@@ -91,7 +104,7 @@ try {
     sameBlockMockProof: mode !== 'native',
     serialProver: mode !== 'mock' && process.env.EEZ_SERIAL_PROVER === '1',
     proofMode: mode, proofWindowMs: windowMs, native, epochVerifier, domain: epochDomain(BigInt(info.l1ChainId), BigInt(info.rollupVersion)),
-    peer: !!sharedL1, count: Number(count),
+    peer: !!sharedL1, count, slot,
     l1: net.l1RpcUrl,
     l2: 'http://127.0.0.1:' + server.port,
     pid: process.pid,

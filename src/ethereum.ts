@@ -8,13 +8,16 @@ import type { TreeCall } from './call-tree.ts';
 
 export const multicall = '0xcA11bde05977b3631167028862bE2a173976CA11';
 const mnemonic = 'test test test test test test test test test test test junk';
-export const deployer = mnemonicToAccount(mnemonic);
-export const signer = mnemonicToAccount(mnemonic, { addressIndex: 4 });
+// The local verifier keys do not need ETH. Additional rollups can use
+// signing-only accounts beyond the 20 prefunded Anvil addresses.
+export const sandboxSigner = (addressIndex: number) => mnemonicToAccount(mnemonic, { addressIndex });
+export const deployer = sandboxSigner(0);
+export const signer = sandboxSigner(4);
 export const user = deployer;
 // setupLocalNetwork starts Anvil with its 20 funded development accounts.
 let sandboxAccounts: ReturnType<typeof mnemonicToAccount>[] | undefined;
 export function ethereumAccounts() {
-  return sandboxAccounts ??= Array.from({ length: 20 }, (_, addressIndex) => mnemonicToAccount(mnemonic, { addressIndex }));
+  return sandboxAccounts ??= Array.from({ length: 20 }, (_, addressIndex) => sandboxSigner(addressIndex));
 }
 
 export function ethereumAccount(sender: string = user.address) {

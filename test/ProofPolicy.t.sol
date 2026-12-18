@@ -111,9 +111,9 @@ contract ProofPolicyTest is Base {
         bytes32[] memory keys = new bytes32[](2);
         keys[0] = DEFAULT_VK;
         keys[1] = bytes32(uint256(777));
-        uint64[2] memory ids;
-        ICheckpoint[2] memory natives;
-        JointSettlement.Anchor[2] memory anchors;
+        uint64[] memory ids = new uint64[](2);
+        ICheckpoint[] memory natives = new ICheckpoint[](2);
+        JointSettlement.Anchor[] memory anchors = new JointSettlement.Anchor[](2);
         Batch memory b;
         b.entries = new ExecutionEntry[](1);
         b.proofSystems = systems;
@@ -133,8 +133,8 @@ contract ProofPolicyTest is Base {
         b.entries[0].rollingHash = _hEntryBegin(updates, 0);
         b.immediateEntryCount = 1;
         b.bindMsgSenderInPublicInput = true;
-        bytes32[2] memory domains;
-        JointSettlement joint = new JointSettlement(rollups, address(this), ids, natives, [systems[0], systems[1]], domains);
+        bytes32[] memory domains = new bytes32[](2);
+        JointSettlement joint = new JointSettlement(rollups, address(this), ids, natives, systems, domains);
         bytes32 id = keccak256("joint");
         bytes32 commitment = keccak256("plan");
         b.callData = abi.encode(block.chainid, address(rollups), address(joint), id, anchors, commitment);

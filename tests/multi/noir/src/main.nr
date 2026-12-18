@@ -16,6 +16,7 @@ pub contract JointCounter {
         peer: PublicMutable<Field, Context>,
         relay: PublicMutable<Field, Context>,
         helper: PublicMutable<Field, Context>,
+        downstream: PublicMutable<AztecAddress, Context>,
         total: PublicMutable<u128, Context>,
         received: PublicMutable<u128, Context>,
     }
@@ -34,6 +35,13 @@ pub contract JointCounter {
         self.storage.peer.write(peer);
         self.storage.relay.write(relay);
         self.storage.helper.write(helper);
+    }
+
+    #[external("public")]
+    fn connect(proxy: AztecAddress) {
+        assert(self.msg_sender() == self.storage.owner.read(), "owner only");
+        assert(!proxy.is_zero() & self.storage.downstream.read().is_zero(), "already linked");
+        self.storage.downstream.write(proxy);
     }
 
     #[external("public")]
@@ -57,6 +65,12 @@ pub contract JointCounter {
         let mut result = [0; 17];
         result[0] = 32;
         result[2] = next as Field;
+        let proxy = self.storage.downstream.read();
+        if !proxy.is_zero() {
+            let reply = self.call(EthereumProxy::at(proxy).call_ethereum(selector, args));
+            assert((reply[0] == 32) & (reply[1] == 0), "bad downstream result");
+            result[2] = result[2] + reply[2];
+        }
         result
     }
 

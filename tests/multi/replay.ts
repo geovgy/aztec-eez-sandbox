@@ -1,5 +1,5 @@
-// Replay one real three-transaction block on an isolated fork of its
-// parent. The two live archivers always stay on the original Anvil.
+// Replay the entire joint block on an isolated fork of its parent.
+// The live archivers stay on the original Anvil.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -39,7 +39,7 @@ try {
     const head = await latest();
     if (phase === 'staged') {
       assert.equal(head.hash, input.parentHash);
-      assert.equal(BigInt((await test.getTxpoolStatus()).pending), 3n);
+      assert.equal(BigInt((await test.getTxpoolStatus()).pending), BigInt(input.hashes.length));
       assert.equal(await completed(), zeroHash);
     } else {
       assert.equal(head.parentHash, input.parentHash);

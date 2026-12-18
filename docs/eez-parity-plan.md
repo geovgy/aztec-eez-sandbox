@@ -1,6 +1,6 @@
 # EEZ sandbox parity plan
 
-The v19 sandbox supports public, zero-value nested calls between Ethereum and Aztec. The default profile runs one Aztec rollup, a local ECDSA attester, Aztec’s development verifier and an Anvil builder. The two-node and native-proof profiles are opt-in. The optional ETH adapter remains outside this implementation. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
+The v20 sandbox supports public, zero-value nested calls between Ethereum and Aztec. The default profile runs one Aztec rollup, a local ECDSA attester, Aztec’s development verifier and an Anvil builder. The multi-node and native-proof profiles are opt-in. The optional ETH adapter remains outside this implementation. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
 
 ## Implementation order
 
@@ -21,7 +21,7 @@ The original priorities are listed below. The [P0 conformance baseline](#conform
 | Shared conformance | `make eez-reference test-parity` runs the pinned EVM reference and compares four equivalent rollback and revert fixtures with mined Ethereum/Aztec requests. |
 | P1 | `make test-parity test-routes` exercises delivery limits in both VMs, the static candidate scan, gas-sensitive outcomes and the high-gas workload. [Gas settings](../README.md#delivery-gas) |
 | P2 | `make swap-demo` checks runtime asset registration, swaps in both directions on overlapping pairs, token supplies, backing, per-owner authorization, caught rollback, replay, recipient validation, third-party redemption and surplus collateral. [Token flows](../README.md#swap-private-aztec-tokens-on-anvil) |
-| P3 | `make test-multi test-batch` runs two Aztec nodes, recovers the signed joint block after builder crashes and exercises the general EEZ and EEZL2 lifecycle on Anvil. [Joint calls](../README.md#two-aztec-rollups-on-one-l1) · [Batch API](../src/batch.ts) |
+| P3 | `make test-multi test-multi-many test-batch` runs groups of two and three Aztec nodes, checks participant subsets, recovers the signed joint block after builder crashes and exercises the general EEZ and EEZL2 lifecycle on Anvil. [Joint calls](../README.md#multiple-aztec-rollups-on-one-l1) · [Batch API](../src/batch.ts) |
 | P4 | `make test-batch test-proof test-circuits test-multi-sim` checks independent proof subsets, a real pinned Honk proof, simulated live checkpoints and expiry during joint proving. `make test-native` and `make test-native-joint` generate fresh proofs. [Verification domains, timing and trust assumptions](proof-backed-settlement.md) |
 
 ## Conformance baseline
@@ -74,17 +74,17 @@ The [wire test](../tests/parity/test.ts) uses the pinned [Bridge](../lib/eez-cor
 
 ## P3. Multiple rollups and batch lifecycle
 
-The default profile registers one rollup. The two-rollup profile discovers one tree and posts a joint transition for two checkpoints. Upstream supports joint root transitions and separate destination queues. [Sandbox deployment](../src/deploy.ts) · [EEZ queues and routing](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/MULTI_PROVER_SPEC.md#per-rollup-queue-model)
+The default profile registers one rollup. The multi-rollup profile discovers one tree and posts a joint transition for exactly the participating checkpoints. Configure the number of nodes with `EEZ_ROLLUPS` at startup. Upstream supports joint root transitions and separate destination queues. [Sandbox deployment](../src/deploy.ts) · [EEZ queues and routing](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/MULTI_PROVER_SPEC.md#per-rollup-queue-model)
 
 1. Replace the fixed rollup ID with per-rollup configuration for RPCs, address mappings, proxies, and roots. Keep Ethereum routing explicit.
-2. Discover shared call trees on two local rollups attached to the same L1. Assemble joint root updates and coordinate their publication so a rejected result aborts the composed operation.
+2. Discover shared call trees on two or more local rollups attached to the same L1. Assemble joint root updates and coordinate their publication so a rejected result aborts the composed operation.
 3. Exercise the general batch lifecycle, including immediate L2 transactions, the meta hook, deferred `executeL2Txs`, same-block queue replacement, and L2 table loading and consumption. Expose these as batch capabilities alongside the atomic `compose` path.
 
 Verify direct L2-to-L2 calls, nested calls through Ethereum, stale roots on either rollup, and partial queue consumption and replacement. Include mismatched results and confirm that neither rollup keeps the composed changes. [Execution entry lifecycle](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CORE_PROTOCOL_SPEC.md#g-execution-entry-lifecycle)
 
 ## P4. Multiple proof systems and proof-backed settlement
 
-The default single-rollup profile uses one ECDSA attester and submits a mock Aztec epoch proof. Joint settlement selects a shared attester and an additional independently keyed peer attester. Native joint settlement also requires one Honk proof system per rollup. Upstream lets each rollup choose its verifier set, verification keys, and threshold. [Sandbox publisher](../src/publisher.ts) · [EEZ multi-prover specification](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/MULTI_PROVER_SPEC.md#multi-prover-model)
+The default single-rollup profile uses one ECDSA attester and submits a mock Aztec epoch proof. Joint settlement selects a shared attester and one independently keyed attester per additional participant configured as a peer. Native joint settlement also requires one Honk proof system per rollup. Upstream lets each rollup choose its verifier set, verification keys, and threshold. [Sandbox publisher](../src/publisher.ts) · [EEZ multi-prover specification](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/MULTI_PROVER_SPEC.md#multi-prover-model)
 
 1. Build batches with multiple proof systems and per-rollup verifier subsets. Compute the public inputs for each system, including the relevant rollup keys and commitments.
 2. Check threshold failures, wrong keys, missing proofs, and atomic rejection if any proof fails. Separate test verifiers can exercise this batch behavior on localhost.

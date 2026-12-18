@@ -346,18 +346,27 @@ contract LocalBatchBuilder is LocalRoutes {
     function jointEntry(RollupUpdate[] calldata updates, TreeCall[] calldata calls, uint64[] calldata routes)
         external view returns (ExecutionEntry memory entry)
     {
-        require(updates.length == 2 && calls.length == routes.length && calls.length <= 16);
-        require(updates[0].rollupId < updates[1].rollupId &&
-            (rid == updates[0].rollupId || rid == updates[1].rollupId));
+        require(updates.length >= 2 && calls.length == routes.length && calls.length <= 16);
+        uint64 previous;
+        for (uint256 i; i < updates.length; ++i) {
+            require(updates[i].rollupId > previous);
+            previous = updates[i].rollupId;
+        }
+        require(includesRollup(updates, rid));
         for (uint256 i; i < calls.length; ++i) {
             TreeCall calldata c = calls[i];
-            require(routes[i] == updates[0].rollupId || routes[i] == updates[1].rollupId);
+            require(includesRollup(updates, routes[i]));
             require(c.parent <= i && (c.parent == 0 ? !c.fromEthereum : c.fromEthereum != calls[c.parent - 1].fromEthereum));
         }
         entry.rollupUpdates = updates;
         entry.destinationRollupId = rid;
         entry.success = true;
         expandEntry(entry, calls, 0, routes);
+    }
+
+    function includesRollup(RollupUpdate[] calldata updates, uint64 id) private pure returns (bool) {
+        for (uint256 i; i < updates.length; ++i) if (updates[i].rollupId == id) return true;
+        return false;
     }
 
     function routeAt(uint64[] memory routes, uint256 index) private view returns (uint64) {

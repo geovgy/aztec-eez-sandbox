@@ -15,7 +15,7 @@ import { withEthereumReplay } from './discovery.ts';
 import { ethereum, nativeABI } from './ethereum.ts';
 import { gasAt, gasSchedule, matchesSchedule, type GasSchedule } from './gas.ts';
 import {
-  ETHEREUM, jointCommitment, jointConfig, jointPlan, jointPublisher, jointTree, project, validateJoint,
+  ETHEREUM, jointCommitment, jointConfig, jointPlan, jointPublisher, jointTree, participantIds, project, validateJoint,
   type Crossing, type Endpoint, type JointPlan,
 } from './joint-tree.ts';
 import { abortJoint, recoverJoint } from './joint-publisher.ts';
@@ -69,10 +69,9 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
       functionName: 'rollups', args: [BigInt(route.id)] });
     const number = await rpc.readContract({ address: route.native, abi: nativeABI, functionName: 'getPendingCheckpointNumber' });
     const archive = await rpc.readContract({ address: route.native, abi: nativeABI, functionName: 'archiveAt', args: [number] });
-    if (root !== archive || registry !== route.registry) throw Error('Stale EEZ root for rollup ' + route.id);
-    return { rollupId: route.id as number, root };
+    return { rollupId: route.id as number, root, current: root === archive && registry === route.registry };
   }));
-  const plan: JointPlan = { ...originFor(sessions, request), id: operationId(request.id), roots, calls: [] };
+  const plan: JointPlan = { ...originFor(sessions, request), id: operationId(request.id), roots: [], calls: [] };
   const { calls, id, origin } = plan;
   const inspectors = new Map<number, Inspect>();
   const heads = new Map<number, string>();
@@ -132,9 +131,11 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
     inspectors.set(ETHEREUM, inspect);
     await visit(origin, 0);
   }, routes);
-  for (const chain of ids) {
+  for (const { rollupId: chain, root, current } of roots) {
     const tree = jointTree(plan, chain);
-    if (!tree.length) throw Error('No crossing for rollup ' + chain + '. Use single-rollup compose');
+    if (!tree.length) continue;
+    if (!current) throw Error('Stale EEZ root for rollup ' + chain);
+    plan.roots.push({ rollupId: chain, root });
     if (plan.gas.identity === 'observed' && tree.some(row => !row.fromEthereum)) {
       const router = await adapter(sessions.get(chain)!, chain, plan);
       await onRollup(chain, () => router.observeGas(tree));
@@ -147,17 +148,19 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
       throw Error('Aztec state changed during joint discovery');
     }
   }
+  if (plan.roots.length < 2) throw Error('Joint requests require at least two Aztec participants. Use single-rollup compose');
   if (!matchesSchedule(plan.gas, calls)) throw Error('Joint gas schedule has unused overrides');
   return plan;
 }
 
 export type JointResult = {
   status: 'settled'; id: Hex; commitment: Hex; block: string; posting: Hex; proposals: Hex[];
-  results: Hex[]; transactions: Hex[];
+  rollupIds: number[]; results: Hex[]; transactions: Hex[];
 } | { status: 'reverted'; id: Hex; reason: string };
 
 export async function jointOutcome(sessions: Sessions, id: Hex): Promise<JointResult> {
-  const { ids, joint } = jointConfig();
+  const { joint } = jointConfig();
+  const ids = participantIds(jointPlan(id));
   const deadline = shared(() => read('joint-window-' + id).deadline) as number;
   const waitUntil = Math.max(deadline, Date.now()) + 60_000;
   let result = await recoverJoint(id);
@@ -167,7 +170,10 @@ export async function jointOutcome(sessions: Sessions, id: Hex): Promise<JointRe
     if (result?.status === 'settled') {
       const commitment = await ethereum().readContract({ address: joint, abi: abis.JointSettlement,
         functionName: 'completed', args: [id] });
-      if (commitment !== result.commitment || commitment === zeroHash) throw Error('Joint receipt does not match L1');
+      if (commitment !== result.commitment || commitment === zeroHash || !isDeepStrictEqual(result.rollupIds, ids) ||
+          result.proposals.length !== ids.length || result.transactions.length !== ids.length) {
+        throw Error('Joint receipt does not match L1');
+      }
       const { transactions } = result;
       const receipts = await Promise.all(ids.map((rid, i) =>
         sessions.get(rid)!.node.getTxReceipt(TxHash.fromString(transactions[i]))));
@@ -191,7 +197,7 @@ export async function publishJoint(sessions: Sessions, input: JointPlan, windowM
   if (!Number.isSafeInteger(windowMs) || windowMs <= 0) throw Error('Invalid joint publication window');
   operationId(input.id);
   const plan = await validateJoint(input);
-  const { ids } = jointConfig();
+  const ids = participantIds(plan);
   const { id } = plan;
   if (shared(() => has('joint-plan-' + id))) {
     if (!isDeepStrictEqual(jointPlan(id), plan)) throw Error('Operation ID conflict');
@@ -212,7 +218,7 @@ export async function publishJoint(sessions: Sessions, input: JointPlan, windowM
     return { chain, az, tx, from, intent, fee };
   }));
   const test = createTestClient({ mode: 'anvil', chain: foundry, transport: http(read('network').l1) });
-  // Advance past both last-built slots before either sequencer selects a slot.
+  // Advance past the last-built slots before the sequencers select a slot.
   const head = await ethereum().getBlock({ blockTag: 'latest' });
   await test.setNextBlockTimestamp({ timestamp: head.timestamp + 144n });
   shared(() => {
@@ -225,9 +231,9 @@ export async function publishJoint(sessions: Sessions, input: JointPlan, windowM
   const lock = proofWorkerLock();
   try {
     if (lock) {
-      // Keep the first sequencer from proving its checkpoint while the
-      // second wallet is still building its ClientIVC proof. NO_WAIT
-      // releases the lock as soon as both nodes have accepted the txs.
+      // Keep sequencers from proving checkpoints while other wallets
+      // build their ClientIVC proofs. NO_WAIT releases the lock once
+      // every participating node has accepted its transaction.
       await withFileLock(lock, async () => {
         for (const input of inputs) {
           if (Date.now() >= shared(() => read('joint-window-' + id).deadline)) throw Error('Joint publication deadline expired');

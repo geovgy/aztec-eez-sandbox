@@ -18,19 +18,39 @@ import {
   signer,
   user,
   ethereumAccounts,
+  sandboxSigner,
   nativeABI,
   settlementABI,
 } from './ethereum.ts';
-import { artifact, read, save, has, shared } from './state.ts';
+import { artifact, read, save, has, shared, onNode, nodePath } from './state.ts';
 
 const network = read('network');
-const first = network.peer ? shared(() => read('deployment')) : undefined;
+const prior = Array.from({ length: network.slot }, (_, i) => onNode(i, () => read('deployment')));
+const first = prior[0];
+const last = network.slot + 1 === network.count;
 const rpc = ethereum();
-if (first && (first.native === network.native || first.network.l1 !== network.l1 ||
-    first.network.proofMode !== network.proofMode)) {
-  throw Error('Expected distinct Aztec rollups on the same Ethereum chain and proof mode');
+for (const [i, d] of prior.entries()) {
+  if (d.native === network.native || d.network.l1 !== network.l1 || d.network.slot !== i ||
+      d.network.proofMode !== network.proofMode || d.network.count !== network.count || d.registry !== first.registry) {
+    throw Error('Expected distinct Aztec rollups on the same Ethereum chain and proof mode');
+  }
 }
 if (await rpc.getChainId() !== 31337) throw Error('Expected local Anvil');
+
+type Member = {
+  rollupId: string; registry: Address; native: Address; manager: Address;
+  network: { domain: Hex }; systems: { address: Address }[];
+};
+
+// All members share the first verifier. Each additional node has a
+// distinct auxiliary signer. The ordered constructor is also the CREATE
+// identity used when rebuilding a missing deployment index.
+function jointArgs(members: Member[]) {
+  return [members[0].registry, ethereumAccounts()[7].address,
+    members.map(m => BigInt(m.rollupId)), members.map(m => m.native),
+    members.map((m, i) => m.systems[i === 0 ? 0 : 1].address),
+    members.map(m => network.proofMode === 'native' ? m.network.domain : zeroHash)] as const;
+}
 
 async function install() {
   const az = await aztec();
@@ -65,13 +85,12 @@ async function install() {
         noir,
       ]),
     );
-    // The two-rollup profile has one system shared by both and a second
-    // independently keyed verifier selected only by the peer rollup.
     const systems = [{ address: verifier, account: 4, key: vkey }];
     if (first) {
-      const auxiliary = await deploy('ECDSAProofSystem', [deployer.address, ethereumAccounts()[5].address], 'peer-verifier');
+      const account = network.slot === 1 ? 5 : ethereumAccounts().length + network.slot - 2;
+      const auxiliary = await deploy('ECDSAProofSystem', [deployer.address, sandboxSigner(account).address], 'peer-verifier');
       const key = keccak256(encodeAbiParameters(parseAbiParameters('bytes32,address'), [vkey, auxiliary]));
-      systems.push({ address: auxiliary, account: 5, key });
+      systems.push({ address: auxiliary, account, key });
     }
     const init = encodeFunctionData({
       abi: artifact('Rollup').abi,
@@ -112,26 +131,25 @@ async function install() {
       functionName: 'setBundlePoster', args: [bundlePoster] }), settlement);
     const [counter, caller] = await Promise.all((['counter', 'caller'] as const).map(functionName =>
       rpc.readContract({ address: settlement, abi: settlementABI(), functionName })));
+    const deployment = { rollupId: String(rollupId), systems, vkey, native, noir, registry, verifier, manager,
+      settlement, bundlePoster, counter, caller, initial, network, inboundRouter: undefined as Hex | undefined };
     let joint: Address | undefined;
-    if (first) {
-      const ids = [BigInt(first.rollupId), rollupId];
-      const nativeProofs = network.proofMode === 'native';
-      joint = await deploy('JointSettlement', [registry, ethereumAccounts()[7].address,
-        ids, [first.native, native], systems.map(s => s.address),
-        nativeProofs ? [first.network.domain, network.domain] : [zeroHash, zeroHash]]);
-      if (nativeProofs) {
-        for (const [i, id] of ids.entries()) {
+    if (first && last) {
+      const members = [...prior, deployment];
+      joint = await deploy('JointSettlement', jointArgs(members));
+      if (network.proofMode === 'native') {
+        for (const member of members) {
+          const id = BigInt(member.rollupId);
           const system = await rpc.readContract({ address: joint, abi: artifact('JointSettlement').abi,
             functionName: 'epochSystem', args: [id] });
           const key = await rpc.readContract({ address: system, abi: artifact('AztecEpochProofSystem').abi,
             functionName: 'verificationKey' });
           await submit('epoch-' + id, encodeFunctionData({ abi: artifact('Rollup').abi,
-            functionName: 'addProofSystem', args: [system, key] }), i === 0 ? first.manager : manager);
+            functionName: 'addProofSystem', args: [system, key] }), member.manager);
         }
       }
     }
-    return { deployment: { rollupId: String(rollupId), systems, vkey, native, noir, registry, verifier, manager,
-      settlement, bundlePoster, counter, caller, initial, network, inboundRouter: undefined as Hex | undefined }, joint };
+    return { deployment, joint };
   } finally {
     await az.wallet.stop();
   }
@@ -146,14 +164,11 @@ async function* deploymentHistory() {
   }
 }
 
-// v17 deployments made before the journal may have both local records but
-// no joint.json. Identify the original CREATE by its exact constructor data.
+// The node records may survive without joint.json. Recover the exact CREATE.
 async function originalJoint(d: Deployment): Promise<Address> {
   const artifactData = artifact('JointSettlement');
   const data = encodeDeployData({ abi: artifactData.abi as Abi, bytecode: artifactData.bytecode.object,
-    args: [d.registry, ethereumAccounts()[7].address, [BigInt(first.rollupId), BigInt(d.rollupId)],
-      [first.native, d.native], d.systems.map(s => s.address),
-      network.proofMode === 'native' ? [first.network.domain, network.domain] : [zeroHash, zeroHash]] });
+    args: jointArgs([...prior, d]) });
   for await (const tx of deploymentHistory()) {
     if (tx.to || tx.input !== data.toLowerCase()) continue;
     const receipt = await rpc.getTransactionReceipt({ hash: tx.hash });
@@ -167,7 +182,7 @@ type Deployment = Installation['deployment'];
 const installed = has('deployment-record') || has('deployment');
 const resuming = has('deployment-progress');
 const record: Installation = has('deployment-record') ? read('deployment-record') : has('deployment')
-  ? { deployment: read('deployment'), joint: first && shared(() => has('joint') ? read('joint').joint : undefined) }
+  ? { deployment: read('deployment'), joint: first && last ? shared(() => has('joint') ? read('joint').joint : undefined) : undefined }
   : await install();
 const d = record.deployment;
 if (d.native !== network.native || d.network.l1 !== network.l1 || d.network.l2 !== network.l2 ||
@@ -187,9 +202,9 @@ if (authorized.toLowerCase() !== user.address.toLowerCase() || native.toLowerCas
 }
 if (has('custom')) d.inboundRouter = read('custom').router;
 else if (has('deployment')) d.inboundRouter ??= read('deployment').inboundRouter;
-const participants: Deployment[] = first ? [first, d] : [d];
+const participants: Deployment[] = [...prior, d];
 let jointConfig: { joint: Address; registry: Address; publisher: number; ids: number[]; epochSystems: Record<string, Address> } | undefined;
-if (first) {
+if (first && last) {
   const joint = record.joint ??= await originalJoint(d);
   const config = { address: joint, abi: artifact('JointSettlement').abi } as const;
   const publisher = 7;
@@ -223,9 +238,9 @@ save('deployment', d);
 shared(() => {
   // The last participant publishes the complete shared index. A restart
   // of the primary alone must not remove the peer from a running group.
-  if (network.count > 1 && !first) return;
+  if (!last) return;
   if (jointConfig) save('joint', jointConfig);
-  const rows = participants.map(p => [p.rollupId, { path: p.network.peer ? 'peer' : '.', native: p.native,
+  const rows = participants.map(p => [p.rollupId, { slot: p.network.slot, path: nodePath(p.network.slot), native: p.native,
     registry: p.registry, settlement: p.settlement, l1: p.network.l1, l2: p.network.l2 }]);
   save('rollups', Object.fromEntries(rows));
 });

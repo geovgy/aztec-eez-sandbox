@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, unlinkSync } from 'node:fs';
+import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
@@ -20,8 +19,8 @@ import { composeJoint, prepareJoint, publishJoint, registerRollupProxy, withRoll
 import { jointConfig, jointCommitment } from '../../src/joint-tree.ts';
 import { newId } from '../../src/operations.ts';
 import { loadArtifact } from '../../src/replies.ts';
-import { artifact, has, onRollup, read, root, save, stateDir } from '../../src/state.ts';
-import { verifyMinedJoint } from './proofs.ts';
+import { artifact, has, onRollup, read, save, stateDir } from '../../src/state.ts';
+import { verifyMinedJoint, replayMinedJoint } from './proofs.ts';
 import { expireStagedJoint } from './deadline.ts';
 
 const rpc = ethereum(), wallet = evmWallet();
@@ -151,6 +150,7 @@ await withRollups(async sessions => {
     const req = await request(proxy, amount, origin);
     const result = await composeJoint(sessions, req);
     assert.equal(result.status, 'settled', JSON.stringify(result));
+    assert.deepEqual(result.rollupIds, chains);
     const i = origin === a ? 0 : 1;
     const total = before.values[1 - i].total + BigInt(amount);
     assert.deepEqual(result.results.map(BigInt), proxy === via ? [total + extra, total] : [total]);
@@ -183,20 +183,7 @@ await withRollups(async sessions => {
     const minedJoint = { l1: read('network').l1, id: result.id, joint: jointConfig().joint,
       hashes: [...result.proposals, result.posting] };
     await verifyMinedJoint(minedJoint);
-    if (proxy === via && amount === 5) {
-      const head = await rpc.getBlock({ blockHash: post.blockHash });
-      const state = mkdtempSync(join(stateDir(), 'replay-'));
-      const posting: Hex = await rpc.transport.request({ method: 'eth_getRawTransactionByHash', params: [result.posting] });
-      const raw = [...chains.map(chain => read('joint-tx-' + result.id + '-' + chain).raw), posting];
-      const input = JSON.stringify({ ...minedJoint, parent: String(head.number - 1n), parentHash: head.parentHash,
-        timestamp: String(head.timestamp), commitment: result.commitment, raw });
-      const output = execFileSync(process.execPath, ['--import', join(root, 'src/node-hooks.ts'),
-        join(root, 'tests/multi/replay.ts')], {
-        env: { ...process.env, EEZ_GROUP: state, EEZ_STATE: state }, input, encoding: 'utf8', timeout: 300_000,
-      });
-      assert.match(output, /PASS two crashed builders/);
-      console.log(output.trim());
-    }
+    if (proxy === via && amount === 5) await replayMinedJoint(minedJoint, post.blockHash, result.commitment);
     // Simulate a lost receipt after both proposals and settlement mined.
     unlinkSync(join(stateDir(), 'joint-result-' + result.id + '.json'));
     assert.deepEqual(await composeJoint(sessions, req), result);

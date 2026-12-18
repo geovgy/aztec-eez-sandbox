@@ -29,9 +29,18 @@ export type JointPlan = {
   roots: { rollupId: number; root: Hex }[];
   calls: Crossing[];
 };
-export type JointConfig = { joint: Address; registry: Address; publisher: number; ids: [number, number]; epochSystems: Record<number, Address> };
+export type JointConfig = { joint: Address; registry: Address; publisher: number; ids: number[]; epochSystems: Record<number, Address> };
 export function jointConfig(): JointConfig {
-  return shared(() => read('joint'));
+  const config: JointConfig = shared(() => read('joint'));
+  if (config.ids.length < 2 || config.ids.some((id, i) =>
+    !Number.isSafeInteger(id) || id <= (config.ids[i - 1] ?? 0))) throw Error('Invalid joint topology');
+  return config;
+}
+
+// A request commits to the ordered subset it actually touches. Publishers,
+// recovery and the CLI all use this order to match proposals to rollups.
+export function participantIds(plan: JointPlan) {
+  return plan.roots.map(r => r.rollupId);
 }
 // An Aztec-origin tree executes its Ethereum legs in the joint posting
 // transaction. The proxy still supplies msg.sender at each destination.
@@ -113,9 +122,10 @@ export function jointCommitment(plan: JointPlan) {
 // and independently resolve them against the configured registry again.
 export async function validateJoint(input: JointPlan) {
   const plan = canonicalPlan(input);
-  const { ids, registry } = jointConfig();
-  if (!ids.includes(plan.origin) || plan.roots.length !== ids.length ||
-      ids.some((id, i) => plan.roots[i].rollupId !== id) ||
+  const { ids: configured, registry } = jointConfig();
+  const ids = participantIds(plan);
+  if (!ids.includes(plan.origin) || ids.length < 2 ||
+      ids.some((id, i) => !configured.includes(id) || id <= (ids[i - 1] ?? 0)) ||
       !plan.calls.length || plan.calls.length > MAX_CROSSINGS) throw Error('Invalid joint participants');
   if (!matchesTreeGas(plan.gas, plan.calls.map(c => ({ ...c, fromEthereum: c.source.rollup === ETHEREUM })))) {
     throw Error('Invalid joint gas schedule');

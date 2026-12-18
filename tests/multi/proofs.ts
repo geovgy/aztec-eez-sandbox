@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { join } from 'node:path';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import {
   concatHex, createPublicClient, createTestClient, decodeAbiParameters, decodeFunctionData, encodeAbiParameters,
@@ -10,7 +13,8 @@ import { entryWire } from '../../src/batch.ts';
 import { honkCodeHash, requireHonk, verifierABI } from '../../src/epoch-verifier.ts';
 import { ethereum, ethereumAccount } from '../../src/ethereum.ts';
 import { candidateBlock, verifyEpochInclusion, withL1Lock } from '../../src/l1-bundle.ts';
-import { has, read } from '../../src/state.ts';
+import { has, read, root, stateDir } from '../../src/state.ts';
+import { jointPlan, participantIds } from '../../src/joint-tree.ts';
 
 const verify = parseAbi(['function verify(bytes proof,bytes32 input) view returns (bool)']);
 const envelope = [entryWire, { type: 'bytes' }, { type: 'bytes32[]' }, { type: 'bytes' }] as const;
@@ -29,10 +33,11 @@ function changeFirstByte(proof: Hex): Hex {
 
 // A stored proof or a successful outer receipt alone would not establish
 // which verifiers accepted the posting on the original chain.
-export async function verifyMinedJoint(input: { l1: string; joint: Address; id: Hex; hashes: Hex[] }) {
+type MinedJoint = { l1: string; joint: Address; id: Hex; hashes: Hex[] };
+export async function verifyMinedJoint(input: MinedJoint) {
   assert.equal(new URL(input.l1).hostname, '127.0.0.1');
   const rpc = createPublicClient({ transport: http(input.l1, { timeout: 60_000 }) });
-  const hash = input.hashes[2];
+  const hash = input.hashes.at(-1)!;
   const posting = await rpc.getTransaction({ hash });
   assert.equal(posting.to?.toLowerCase(), input.joint.toLowerCase());
   const blockNumber = posting.blockNumber;
@@ -43,6 +48,7 @@ export async function verifyMinedJoint(input: { l1: string; joint: Address; id: 
   const posted = decodeFunctionData({ abi: abis.JointSettlement, data: posting.input });
   assert.equal(posted.functionName, 'settle');
   const [id, anchors, , batch] = posted.args;
+  assert.equal(input.hashes.length, anchors.length + 1);
   assert.equal(id, input.id);
   const trace: Call = await rpc.transport.request({ method: 'debug_traceTransaction',
     params: [hash, { tracer: 'callTracer' }] });
@@ -79,7 +85,7 @@ export async function verifyMinedJoint(input: { l1: string; joint: Address; id: 
     assert.equal((await roots(blockNumber - 1n))[1], anchor.previous);
     assert.equal((await roots(blockNumber))[1], anchor.archive);
     const adapter = await rpc.readContract({ ...joint, functionName: 'epochSystem', args });
-    assert.equal(adapter !== zeroAddress, checks.length === 4);
+    assert.equal(adapter !== zeroAddress, read('network').proofMode === 'native');
     if (adapter === zeroAddress) continue;
     const index = batch.proofSystems.indexOf(adapter);
     assert.ok(index >= 0);
@@ -90,6 +96,23 @@ export async function verifyMinedJoint(input: { l1: string; joint: Address; id: 
     assert.deepEqual(decodeFunctionData({ abi: verifierABI, data: call.input }).args, [proof, fields]);
   }
   console.log('PASS historical registration and joint roots, and', checks.length, 'successful EEZ verifier calls');
+}
+
+export async function replayMinedJoint(mined: MinedJoint, blockHash: Hex, commitment: Hex) {
+  const rpc = ethereum();
+  const head = await rpc.getBlock({ blockHash });
+  const state = mkdtempSync(join(stateDir(), 'replay-'));
+  const posting: Hex = await rpc.transport.request({ method: 'eth_getRawTransactionByHash', params: [mined.hashes.at(-1)!] });
+  const ids = participantIds(jointPlan(mined.id));
+  const raw = [...ids.map(chain => read('joint-tx-' + mined.id + '-' + chain).raw), posting];
+  const input = JSON.stringify({ ...mined, parent: String(head.number - 1n), parentHash: head.parentHash,
+    timestamp: String(head.timestamp), commitment, raw });
+  const output = execFileSync(process.execPath, ['--import', join(root, 'src/node-hooks.ts'),
+    join(root, 'tests/multi/replay.ts')], {
+    env: { ...process.env, EEZ_GROUP: state, EEZ_STATE: state }, input, encoding: 'utf8', timeout: 300_000,
+  });
+  assert.match(output, /PASS two crashed builders/);
+  console.log(output.trim());
 }
 
 // On an isolated fork only, deliver the original native transactions and
@@ -104,9 +127,9 @@ export async function rejectChangedProof(input: {
   const joint = { address: input.joint, abi: abis.JointSettlement };
   const registry = await rpc.readContract({ ...joint, functionName: 'registry' });
   const publisher = ethereumAccount(await rpc.readContract({ ...joint, functionName: 'publisher' }));
-  const tx = parseTransaction(input.raw[2] as TransactionSerialized);
+  const tx = parseTransaction(input.raw.at(-1)! as TransactionSerialized);
   assert.equal(tx.type, 'eip1559');
-  assert.equal(keccak256(input.raw[2]), input.hashes[2]);
+  assert.equal(keccak256(input.raw.at(-1)!), input.hashes.at(-1)!);
   assert.equal(tx.to?.toLowerCase(), input.joint.toLowerCase());
   const decoded = decodeFunctionData({ abi: abis.JointSettlement, data: tx.data! });
   assert.equal(decoded.functionName, 'settle');
@@ -115,7 +138,7 @@ export async function rejectChangedProof(input: {
   const natives = await Promise.all(anchors.map(a =>
     rpc.readContract({ ...joint, functionName: 'native', args: [a.rollupId] })));
   const epoch = await rpc.readContract({ address: input.joint, abi: abis.JointSettlement,
-    functionName: 'epochSystem', args: [anchors[1].rollupId] });
+    functionName: 'epochSystem', args: [anchors.at(-1)!.rollupId] });
   const native = epoch !== zeroAddress;
   const index = native ? batch.proofSystems.indexOf(epoch) : 0;
   assert.ok(index >= 0);
@@ -150,11 +173,11 @@ export async function rejectChangedProof(input: {
     await test.setNextBlockTimestamp({ timestamp: BigInt(input.timestamp) });
     await candidateBlock(async ({ initial, submit, mine }) => {
       assert.equal(initial.hash, input.parentHash);
-      for (const i of [0, 1]) assert.equal(await submit(input.raw[i] as TransactionSerialized), input.hashes[i]);
+      for (const i of anchors.keys()) assert.equal(await submit(input.raw[i] as TransactionSerialized), input.hashes[i]);
       const hash = await submit(raw as TransactionSerialized);
       await mine();
       const receipt = await rpc.getTransactionReceipt({ hash });
-      assert.equal(receipt.transactionIndex, 2);
+      assert.equal(receipt.transactionIndex, anchors.length);
       assert.equal(receipt.status, 'reverted');
       for (const [i, a] of anchors.entries()) {
         const proposal = await rpc.getTransactionReceipt({ hash: input.hashes[i] });
@@ -170,7 +193,7 @@ export async function rejectChangedProof(input: {
       assert.equal(decodeFunctionData({ abi: verify, data: failed.input }).args[0], changed);
       assert.ok(failed.error || failed.output === zeroHash);
       if (original) {
-        const honk = await rpc.readContract({ address: natives[1], abi: RollupAbi, functionName: 'getEpochProofVerifier' });
+        const honk = await rpc.readContract({ address: natives.at(-1)!, abi: RollupAbi, functionName: 'getEpochProofVerifier' });
         await requireHonk(honk);
         const nested = verification(failed, honk);
         assert.ok(nested, 'The changed epoch proof did not reach the pinned Honk verifier');
@@ -185,5 +208,5 @@ export async function rejectChangedProof(input: {
   assert.equal(has('candidate-block'), false);
   await checkRoots(false);
   console.log('PASS corrupted', native ? 'Honk proof' : 'attestation',
-    'rejected the signed joint posting and rolled back both verified native proposals');
+    'rejected the signed joint posting and rolled back all verified native proposals');
 }
