@@ -13,7 +13,7 @@ import { operationId, ethereumProxyForAztec } from './custom.ts';
 import { callFields, hexBytes, noirAddress, pack } from './custom-codec.ts';
 import { withEthereumReplay } from './discovery.ts';
 import { ethereum, nativeABI } from './ethereum.ts';
-import { deliveryGas, type DeliveryGas } from './gas.ts';
+import { gasAt, gasSchedule, matchesSchedule, type GasSchedule } from './gas.ts';
 import {
   ETHEREUM, jointCommitment, jointConfig, jointPlan, jointPublisher, jointTree, project, validateJoint,
   type Crossing, type Endpoint, type JointPlan,
@@ -23,7 +23,7 @@ import { aztecTree } from './replies.ts';
 import { has, onRollup, read, save, shared } from './state.ts';
 
 export type Sessions = Map<number, AztecSession>;
-export type JointRequest = { origin: number; sender?: Hex; to: Hex; data: Hex; gas?: Partial<DeliveryGas>; id?: Hex };
+export type JointRequest = { origin: number; sender?: Hex; to: Hex; data: Hex; gas?: Partial<GasSchedule>; id?: Hex };
 
 export async function withRollups<T>(run: (sessions: Sessions) => Promise<T>) {
   const sessions: Sessions = new Map();
@@ -50,7 +50,7 @@ function originFor(sessions: Sessions, request: JointRequest) {
   const az = sessions.get(request.origin);
   if (!az) throw Error('Joint composition requires an explicit Aztec origin rollup ID');
   return { origin: request.origin, sender: az.account(request.sender).toString(),
-    to: noirAddress(request.to), data: hexBytes(request.data, 'outer Noir calldata'), gas: deliveryGas(request.gas) };
+    to: noirAddress(request.to), data: hexBytes(request.data, 'outer Noir calldata'), gas: gasSchedule(request.gas) };
 }
 
 function adapter(az: AztecSession, chain: number, plan: JointPlan) {
@@ -122,7 +122,7 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
           target = { ...peer, address: noirAddress(peer.address), proxy: expected };
         } else target = { rollup: ETHEREUM, address: m.evmApp };
       }
-      const edge: Crossing = { parent: focus, source, target, isStatic: m.isStatic, data: m.data, gas: plan.gas };
+      const edge: Crossing = { parent: focus, source, target, isStatic: m.isStatic, data: m.data, gas: gasAt(plan.gas, calls, focus) };
       calls.push(edge);
       await visit(target.rollup, calls.length);
     }
@@ -140,6 +140,7 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
       throw Error('Aztec state changed during joint discovery');
     }
   }
+  if (!matchesSchedule(plan.gas, calls)) throw Error('Joint gas schedule has unused overrides');
   return plan;
 }
 

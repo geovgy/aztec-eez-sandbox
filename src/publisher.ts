@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { jointPlan, jointCommitment, jointConfig, jointTree } from './joint-tree.ts';
 import type { BatchLeg } from './custom.ts';
 import type { TreeCall } from './call-tree.ts';
+import { matchesSchedule } from './gas.ts';
 import { verifiedCandidateTrace } from './avm-trace.ts';
 import { matchesRouterLog } from './custom-codec.ts';
 import { encodeFunctionData, multicall3Abi } from 'viem';
@@ -207,6 +208,7 @@ async function prepareSettlement(checkpoint: Checkpoint): Promise<MandatoryCall 
       settlementData = encodeFunctionData({ abi: artifact('JointSettlement').abi, functionName: 'prepare',
         args: [id, { rollupId: rollupId(), checkpoint: op.checkpoint, aztecTx, previous: parentArchive, archive: op.archive }] });
     } else if (treeMatches) {
+      if (!matchesSchedule(intent.request.gas, tree)) throw Error('Delivery gas disagrees with the requested schedule');
       settlementTarget = d.bundlePoster;
       settlementData = await signedBundleCalldata(op, intent.tree, intent.bundleSender ?? intent.directAztecSender,
         intent.outer, intent.request.data);

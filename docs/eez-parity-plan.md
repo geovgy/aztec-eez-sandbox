@@ -55,7 +55,7 @@ The sandbox also runs `retry_static_after_remote_write` with and without an earl
 
 ## P1. Gas-aware execution
 
-The default gas cap is zero. The request can cap Ethereum delivery, AVM execution gas and AVM data availability gas independently. The reference supports nonzero delivery caps and an optional observed-gas mode for L2 outgoing call identity. Aztec meters execution and data availability separately. [Sandbox call builder](../contracts/LocalBatchBuilder.sol) · [EEZ gas and call identity](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CORE_PROTOCOL_SPEC.md#c-action-hash-computation)
+The default gas cap is zero. A [delivery schedule](../README.md#delivery-gas) can override Ethereum delivery, AVM execution and AVM data availability limits independently at each nesting depth or individual crossing. The composer resolves these caps on the full tree before it projects calls onto each chain. The reference also supports an optional observed-gas mode for L2 outgoing call identity. [Sandbox call builder](../contracts/LocalBatchBuilder.sol) · [EEZ gas and call identity](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CORE_PROTOCOL_SPEC.md#c-action-hash-computation)
 
 1. Carry the Ethereum delivery cap through simulation, assembly, and trace verification. Match the reference’s distinction between delivery gas and lookup-key gas, including zero-gas lookup modes.
 2. Define how the AVM adapter expresses a destination budget in its native gas dimensions. Decide whether to expose an observed-gas identity mode for Aztec and specify the sampling point before using it as part of a key.

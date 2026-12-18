@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { MAX_TOTAL_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX } from '@aztec-labs/constants';
 import { TxHash } from '@aztec-labs/stdlib/tx';
@@ -7,9 +8,10 @@ import { type Abi, type Address, type Hex, encodeErrorResult, encodeFunctionData
 import { aztec, checkpointWait } from '../../src/aztec.ts';
 import { composeAztec, composeAztecBatch, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
 import { compose, quoteEthereum, registerProxy } from '../../src/custom.ts';
+import { composeFile, readComposeFile } from '../../src/compose-file.ts';
 import { ethereum, ethereumAccounts, evmWallet, nativeABI } from '../../src/ethereum.ts';
 import { loadArtifact } from '../../src/replies.ts';
-import { artifact, read } from '../../src/state.ts';
+import { artifact, read, stateDir } from '../../src/state.ts';
 import { findBundlePost } from '../../src/settled-request.ts';
 import { newId } from '../../src/operations.ts';
 
@@ -140,6 +142,69 @@ async function deliveryCaps() {
   console.log('PASS capped nested calls, caught EVM OOG, L2/DA shortages, retry identity and static candidates');
 }
 
+async function nestedBudgets() {
+  const owner = ethereumAccounts()[1];
+  const { address } = await deploy('TreeCounter', 'TreeCounter', [owner.address]);
+  const abi = artifact('TreeCounter').abi;
+  const { app, proxy, to } = await fixture(address);
+  await mined(await wallet.writeContract({ address, abi, account: owner, functionName: 'bind', args: [proxy] }));
+  const state = async () => [
+    await rpc.readContract({ address, abi, functionName: 'ticks' }),
+    BigInt((await app.methods.ticks().simulate({ from: az.user })).result),
+    await rpc.getBlockNumber({ cacheTime: 0 }), await az.node.getCheckpointNumber(),
+  ];
+  const gas = {
+    ethereum: 3_500_000, aztecL2: 5_000_000, aztecDa: 150_000,
+    byDepth: {
+      2: { ethereum: 1_600_000, aztecL2: 3_500_000, aztecDa: 100_000 },
+      3: { ethereum: 850_000, aztecL2: 2_000_000, aztecDa: 80_000 },
+      4: { ethereum: 350_000, aztecL2: 1_000_000, aztecDa: 60_000 },
+      5: { ethereum: 150_000, aztecL2: 500_000, aztecDa: 40_000 },
+    },
+    byCall: { 5: { ethereum: 125_000, aztecDa: 0 } },
+  };
+  const id = newId();
+  const data = encodeFunctionData({ abi, functionName: 'step', args: [5, (1n << 64n) - 1n] });
+  const path = join(stateDir(), 'nested-gas.json');
+  writeFileSync(path, JSON.stringify({ origin: 'ethereum', to: address, data, gas, id, sender: owner.address }));
+  const fromL1 = await composeFile(az, readComposeFile(path));
+  assert.equal(fromL1.status, 'settled');
+  assert.deepEqual((await state()).slice(0, 2), [3n, 3n]);
+  const expected = [
+    { ethereum: gas.ethereum, aztecL2: gas.aztecL2, aztecDa: gas.aztecDa },
+    gas.byDepth[2], gas.byDepth[3], gas.byDepth[4], { ...gas.byDepth[5], ...gas.byCall[5] },
+  ];
+  assert.deepEqual((await verifyCheckpoint(fromL1.ethereumTx)).map(c => c.gas), expected);
+  const before = await state();
+  const changed = { ...gas, byCall: { 5: { ...gas.byCall[5], aztecDa: 1 } } };
+  const conflict = () => compose(az, { to: address, data, gas: changed }, id, owner.address);
+  await assert.rejects(conflict(), /Operation ID conflict/);
+  for (const file of ['intent-', 'receipt-']) {
+    const name = join(stateDir(), file + id + '.json');
+    renameSync(name, name + '.old');
+  }
+  await assert.rejects(conflict(), /Operation ID conflict/);
+  assert.deepEqual(await composeFile(az, readComposeFile(path)), fromL1);
+  for (const shortage of [{ aztecDa: 1 }, { aztecL2: 100 }]) {
+    await assert.rejects(compose(az, { to: address, data, gas: { ...gas, byCall: { 5: shortage } } },
+      undefined, owner.address), /revert|gas/i);
+  }
+  await assert.rejects(compose(az, { to: address, data,
+    gas: { ...gas, byCall: { 4: { ethereum: 2_000_000 } } } }, undefined, owner.address), /Insufficient Ethereum gas/);
+  assert.deepEqual(await state(), before);
+  const fromL2 = await composeAztec(az, to, await noirCalldata('start(u32,bool)', ['5', '0']),
+    undefined, az.alternate.toString(), gas);
+  assert.equal(fromL2.status, 'settled');
+  assert.deepEqual((await verifyCheckpoint(fromL2.ethereumTx)).map(c => c.gas), expected);
+  assert.deepEqual((await state()).slice(0, 2), [6n, 6n]);
+  console.log('PASS five capped crossings from each origin, independent L2/DA shortages, inner EVM preflight and cold replay');
+  const rates = await compose(az, { to: address, gas: { ethereum: 250_000, byCall: { 4: { ethereum: 400_000 } } },
+    data: encodeFunctionData({ abi, functionName: 'staticRateChanges' }) }, undefined, owner.address);
+  assert.equal(rates.status, 'settled');
+  assert.deepEqual(rates.results, [1, 2, 1].map(word));
+  console.log('PASS ordered static candidates with separate rejected and selected callback caps');
+}
+
 async function capacity() {
   const owner = ethereumAccounts()[1];
   const { address } = await deploy('TreeCounter', 'TreeCounter', [owner.address]);
@@ -215,6 +280,7 @@ async function burn() {
 try {
   const only = process.argv[2];
   if (!only || only === 'capacity') await capacity();
+  if (!only || only === 'schedule') await nestedBudgets();
   if (!only || only === 'gas') await deliveryCaps();
   if (!only || only === 'burn') await burn();
   if (!only || only === 'rollback') await rollbackFixtures();

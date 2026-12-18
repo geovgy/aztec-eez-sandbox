@@ -262,18 +262,24 @@ A single `{to, data}` file without `origin` or `chain` still infers the origin f
 
 ### Delivery gas
 
-Add an optional top-level `gas` object to a compose file. The same ceilings apply to **each delivery** in the call tree, including nested callbacks and static attempts.
+Add an optional top-level `gas` object to a compose file. Its ceilings apply to each delivery, including nested callbacks and static attempts. Use `byDepth` to give inner frames smaller allowances, or `byCall` to override an individual crossing.
 
 ```json
 {
   "origin": "ethereum",
   "to": "<deployed Solidity caller>",
   "data": "0x12345678",
-  "gas": { "ethereum": 250000, "aztecL2": 2000000, "aztecDa": 100000 }
+  "gas": {
+    "ethereum": 1600000, "aztecL2": 3500000, "aztecDa": 100000,
+    "byDepth": { "3": { "ethereum": 350000, "aztecL2": 1000000 } },
+    "byCall": { "3": { "aztecDa": 0 } }
+  }
 }
 ```
 
 Replace the address and calldata with the outer application call. Each field is an unsigned 32-bit integer. Omitted and zero fields forward the available gas in that dimension. `ethereum` limits the EVM destination frame. `aztecL2` and `aztecDa` set the AVM execution and data availability allowances separately. The caller still pays for dispatch, its own work and rejected static candidates. Execution can run out of transaction gas even if the final matching candidate would fit in isolation.
+
+Both maps use one-based indices. Direct crossings have depth 1. Each callback increases depth by one. Call numbers follow discovery order, visiting each subtree before its next sibling. Joint requests use the full tree across all chains. Overrides inherit omitted dimensions from the defaults, then the depth and finally the individual call. An explicit zero removes a limit. For example, the configuration above expects at least three nested crossings and uncaps DA on the third call. An unused index or a different budget on a physically reused reply stops the request before publication. A nested EVM cap must fit within its parent’s remaining allowance after dispatch costs and the reference preflight.
 
 The composer keeps EEZ lookup gas at zero. Aztec has no observed-gas identity mode in this adapter. Delivery budgets are recorded separately and checked during replay and execution. Change the operation ID when changing a nonzero budget. Identical static evidence cannot distinguish every gas-dependent outcome. [Upstream call-pattern limits](lib/eez-core-protocol/docs/CALL_PATTERN_LIMITS.md)
 
@@ -336,7 +342,7 @@ Ordinary Aztec transactions advance the native archive and its EEZ root together
 
 **Wire format and scope.** Each Noir buffer is a byte length followed by sixteen big-endian 128-bit chunks. The last chunk is padded on the right with zeros, and unused chunks are zero. For example an ABI-encoded `uint256(7)` is `[32, 0, 7, 0, …]`. This preserves all 256 bits of an EVM word. Each remote call supports up to 256 bytes of arguments after its selector and up to 256 bytes of return data. The optional local arguments in an explicit route have the same limit. The outer Ethereum multicall can carry a larger payload. The caller chooses its ABI. A void return is an all-zero buffer.
 
-The router accepts at most 16 crossings and five outer JSON calls. Its preflight counts nine control slots, two slots per reply, three per inbound call, one per pinned inbound outcome and one per nonzero 16-byte chunk. Gas limits share the direction slot. For example, 16 inbound calls with six nonzero chunks and no pinned outcomes fit the 63 public writes available to the table and application together. One additional application write leaves room for five chunks. Start a fresh sandbox to deploy the updated router. [Boundary tests](tests/parity/bounds.ts) and [live capacity checks](tests/parity/test.ts)
+The router accepts at most 16 crossings and five outer JSON calls. Its preflight counts nine control slots, two slots per reply, three per inbound call, one per pinned inbound outcome and one per nonzero 16-byte chunk. Each pair of AVM gas limits shares the 160-bit sender’s slot. For example, 16 inbound calls with six nonzero chunks and no pinned outcomes fit the 63 public writes available to the table and application together. One additional application write leaves room for five chunks. Start a fresh sandbox to deploy the updated router. [Boundary tests](tests/parity/bounds.ts) and [live capacity checks](tests/parity/test.ts)
 
 The local composer supports public, zero-ETH call trees initiated on either chain. The CLI and Make entry points share the network’s submission lock. An uncaught application revert or a rejected settlement aborts the composed action. Calls in a read-only subtree must all be static, and an Aztec sender used by a static Ethereum callback needs its Ethereum proxy deployed before composition. Private cross-chain calls and forwarding native ETH are outside this profile. Each application pair uses the same verification profile as the counter demo.
 

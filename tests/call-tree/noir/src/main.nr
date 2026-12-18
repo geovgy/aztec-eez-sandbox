@@ -429,7 +429,11 @@ pub contract TreeCounter {
             self.storage.ticks.write(next);
             next
         } else if selector == 0xcd84b722 {
-            self.internal.step(hops)
+            let total = self.internal.step(hops);
+            // The counter slot may have been written by the outer receiver
+            // already. A leaf event always consumes its own DA allowance.
+            if hops == 0 { self.context.emit_public_log_unsafe(0x5449434b, [total as Field]); }
+            total
         } else if selector == 0x785f659f {
             self.internal.read_changing_rates()
         } else if (selector == 0x999b93af) | (selector == 0x7b3856af) {

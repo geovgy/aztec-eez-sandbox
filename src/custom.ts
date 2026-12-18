@@ -12,7 +12,7 @@ import { deployer, ethereum, ethereumAccount, evmWallet, settlementABI, user } f
 import { artifact, has, read, root, save, rollupId } from './state.ts';
 import { awaitOutcome, existingOperation, newId } from './operations.ts';
 import { withEthereumReplay, type OuterCall } from './discovery.ts';
-import { gasOptions, deliveryGas, type DeliveryGas } from './gas.ts';
+import { gasOptions, treeGasOptions, deliveryGas, type DeliveryGas } from './gas.ts';
 import { discoverTree } from './call-tree.ts';
 import { routeCallback, type CustomIdentity } from './settled-request.ts';
 import { callFields, hexBytes, noirAddress, pack, pair, type Route, senderAddress, unpack, virtualAddress } from './custom-codec.ts';
@@ -281,7 +281,7 @@ export async function compose(az: AztecSession, outer: OuterCall, operation?: He
   const sender = resolveRequestedSender(az, true, requestedSender);
   const bundleSender = sender ?? hexBytes(user.address, 'sender');
   const id = operationId(operation);
-  const request = { to: getAddress(outer.to), data: hexBytes(outer.data, 'outer calldata'), ...gasOptions(outer.gas) };
+  const request = { to: getAddress(outer.to), data: hexBytes(outer.data, 'outer calldata'), ...treeGasOptions(outer.gas) };
   const existing = await existingOperation(az, id, request, operation !== undefined, bundleSender);
   if (existing.receipt) return existing.receipt;
   const tree = await aztecTree(az, id);

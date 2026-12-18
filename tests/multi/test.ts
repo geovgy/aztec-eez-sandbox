@@ -141,7 +141,8 @@ await withRollups(async sessions => {
     return { values, calls: await rpc.readContract({ ...relayInfo, functionName: 'calls' }) };
   };
   const request = async (viaProxy: Hex, amount: number, origin = a) => ({
-    id: newId(), origin, to: apps[origin === a ? 0 : 1].noirApp, gas: { ethereum: 600_000 },
+    id: newId(), origin, to: apps[origin === a ? 0 : 1].noirApp,
+    gas: { ethereum: 600_000, ...(viaProxy === via ? { byDepth: { 2: { aztecL2: 800_000, aztecDa: 10_000 } } } : {}) },
     data: await noirCalldata('forward((Field),u128)', [viaProxy, String(amount)]),
   });
   async function success(proxy: Hex, amount: number, origin = a, extra = 0n) {
@@ -264,6 +265,12 @@ await withRollups(async sessions => {
       const { calls } = read('joint-plan-' + routed.id);
       assert.equal(calls[0].target.address.toLowerCase(), relay.toLowerCase());
       assert.equal(calls[1].source.address.toLowerCase(), helper.toLowerCase());
+      assert.deepEqual(calls[1].gas, { ethereum: 600_000, aztecL2: 800_000, aztecDa: 10_000 });
+      const changed = structuredClone(read('joint-plan-' + routed.id));
+      changed.calls[1].gas.aztecDa++;
+      await assert.rejects(publishJoint(sessions, changed), /Invalid joint gas schedule/);
+      await assert.rejects(composeJoint(sessions, { ...changed, gas: { ethereum: 600_000 } }), /Operation ID conflict/);
+      console.log('PASS nested AVM cap follows the joint crossing through projection and recovery');
       assert.equal(await helperCalls(), prior + 1n);
       await setPath(2);
       const before = await readState();

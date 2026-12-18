@@ -2,7 +2,7 @@ import { abis } from '../out/demo-abis.ts';
 import { virtualAddress, callFields, pack, noirAddress } from './custom-codec.ts';
 import { ethereum, ethereumAccounts } from './ethereum.ts';
 import { MAX_CROSSINGS } from './call-tree.ts';
-import { sameGas } from './gas.ts';
+import { matchesSchedule, type GasSchedule } from './gas.ts';
 import { encodeAbiParameters, getAddress, zeroAddress, keccak256, padHex, parseAbiParameters, type Address, type Hex } from 'viem';
 import { type CallOutcome, type TreeCall, type UnquotedCall } from './call-tree.ts';
 import { type DeliveryGas } from './gas.ts';
@@ -24,7 +24,7 @@ export type JointPlan = {
   sender: Hex;
   to: Hex;
   data: Hex;
-  gas: DeliveryGas;
+  gas: GasSchedule;
   roots: { rollupId: number; root: Hex }[];
   calls: Crossing[];
 };
@@ -114,11 +114,12 @@ export async function validateJoint(input: JointPlan) {
   if (!ids.includes(plan.origin) || plan.roots.length !== ids.length ||
       ids.some((id, i) => plan.roots[i].rollupId !== id) ||
       !plan.calls.length || plan.calls.length > MAX_CROSSINGS) throw Error('Invalid joint participants');
+  if (!matchesSchedule(plan.gas, plan.calls)) throw Error('Invalid joint gas schedule');
   const rpc = ethereum();
   let parent = 0;
   for (const [i, c] of plan.calls.entries()) {
     while (parent && parent !== c.parent) parent = plan.calls[parent - 1].parent;
-    if (parent !== c.parent || !sameGas(plan.gas, c.gas) || (!parent && c.source.rollup !== plan.origin) ||
+    if (parent !== c.parent || (!parent && c.source.rollup !== plan.origin) ||
         (parent && plan.calls[parent - 1].isStatic && !c.isStatic)) throw Error('Invalid joint row ' + i);
     callFields(c.data);
     if (!c.success || !c.result) throw Error('Incomplete joint row ' + i);

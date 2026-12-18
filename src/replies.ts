@@ -11,7 +11,7 @@ import { mergeExecutionPayloads, type ExecutionPayload } from '@aztec-labs/stdli
 import { type Hex, concatHex, encodeErrorResult, getAddress, parseAbi, toHex } from 'viem';
 import { checkpointWait, ensureSetup, type AztecSession } from './aztec.ts';
 import { children, discardsAztecLogs, MAX_CROSSINGS, rollbackMasks, staticReplyWindows, staticRoot, subtreeEnd, type Inspect, type TreeCall, type UnquotedCall } from './call-tree.ts';
-import { deliveryGas, sameGas } from './gas.ts';
+import { deliveryGas } from './gas.ts';
 import { callFields, pack, unpack } from './custom-codec.ts';
 import { has, read, root, save } from './state.ts';
 import { avmFrames, avmScope, aztecStaticField, matchesAztecCall, verifyAztecTrace, type AvmFrame } from './avm-trace.ts';
@@ -57,6 +57,7 @@ async function rowHashes(call: UnquotedCall) {
 
 export async function program(calls: readonly UnquotedCall[], settle: boolean) {
   if (calls.length > MAX_CROSSINGS) throw Error('EEZ tree exceeds the router row count');
+  const defaults = deliveryGas(calls[0]?.gas);
   const windows = staticReplyWindows(calls);
   const search = (id: number) => {
     const candidates = windows.get(id)?.candidates ?? [];
@@ -70,7 +71,10 @@ export async function program(calls: readonly UnquotedCall[], settle: boolean) {
     const pinOutcome = call.result !== undefined && (call.success === false || discardsAztecLogs(calls, i) ||
       (call.isStatic && search(staticRoot(calls, i + 1))));
     const key = call.fromEthereum ? (pinOutcome ? resultHash : 0n) : identity;
-    const flags = BigInt(call.rollback) | (call.replayOf === undefined ? 0n : 1n << 31n) |
+    const gas = deliveryGas(call.gas);
+    const override = call.fromEthereum && (gas.aztecL2 !== defaults.aztecL2 || gas.aztecDa !== defaults.aztecDa)
+      ? (1n << 103n) | (BigInt(gas.aztecDa) << 71n) | (BigInt(gas.aztecL2) << 39n) : 0n;
+    const flags = override | BigInt(call.rollback) | (call.replayOf === undefined ? 0n : 1n << 31n) |
       (BigInt(windows.get(i + 1)?.afterWrite ?? 0) << 32n) | (search(i + 1) ? 1n << 37n : 0n) |
       (!settle ? 1n << 38n : 0n);
     return [BigInt(call.parent), BigInt(subtreeEnd(calls, i + 1)), call.fromEthereum ? 1n : 0n,
@@ -78,7 +82,7 @@ export async function program(calls: readonly UnquotedCall[], settle: boolean) {
       BigInt(call.noirApp), BigInt(call.evmApp), selector, key, call.success === false ? 0n : 1n,
       ...(call.fromEthereum ? args : result), flags];
   }));
-  // begin packs the gas ceilings into its direction slot. Account for
+  // begin packs AVM limits into each inbound sender slot. Account for
   // the nine controls plus exactly the slots written by the sparse encoder.
   const slots = rows.reduce((n, row) => n + 2 + Number(row[2]) + Number(row[2] && row[8] !== 0n) +
     row.slice(11, 27).filter(Boolean).length, 9);
@@ -97,7 +101,6 @@ export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, 
   const address = BigInt(router.address.toString());
   const build = async (calls: readonly UnquotedCall[], focus = 0, settle = true) => {
     const gas = deliveryGas(calls[0]?.gas);
-    if (calls.some(c => !sameGas(deliveryGas(c.gas), gas))) throw Error('Mixed gas policies in one EEZ request');
     const open = await router.methods.begin(BigInt(id), !from, focus, calls.length, gas.aztecL2, gas.aztecDa,
       await program(calls, settle)).request();
     return mergeExecutionPayloads([open, ...incoming, ...apps, finish]);

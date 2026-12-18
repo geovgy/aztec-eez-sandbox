@@ -4,12 +4,12 @@ import type { AztecSession } from './aztec.ts';
 import { composeAztec, composeAztecBatch } from './aztec-discovery.ts';
 import { compose, ethereumProxyForAztec, operationId, requireDiscovery } from './custom.ts';
 import { hexBytes, mergeSenders, noirAddress } from './custom-codec.ts';
-import { gasOptions, type DeliveryGas } from './gas.ts';
+import { treeGasOptions, type GasSchedule } from './gas.ts';
 import { multicall } from './ethereum.ts';
 
 type Chain = 'ethereum' | 'aztec';
 type FileCall = { chain: Chain; to: Hex; data: Hex };
-type FileRequest = { origin: Chain; id?: Hex; sender?: Hex; gas?: DeliveryGas } & ({ call: FileCall } | { calls: FileCall[] });
+type FileRequest = { origin: Chain; id?: Hex; sender?: Hex; gas?: GasSchedule } & ({ call: FileCall } | { calls: FileCall[] });
 
 function object(value: unknown, name: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error(`${name} must be an object`);
@@ -50,14 +50,14 @@ export function readComposeFile(path: string, flagSender?: Hex): FileRequest {
       checkKeys(call, ['chain', 'to', 'data'], name);
       return parseCall(call, parseChain(call.chain, `${name}.chain`));
     });
-    return { origin, calls, id, sender, ...gasOptions(value.gas) };
+    return { origin, calls, id, sender, ...treeGasOptions(value.gas) };
   }
   checkKeys(value, ['origin', 'chain', 'to', 'data', 'id', 'sender', 'gas'], 'outer call');
   const origin = value.origin === undefined && value.chain === undefined
     ? (typeof value.to === 'string' && isAddress(value.to) ? 'ethereum' : 'aztec')
     : parseChain(value.origin, 'origin');
   const chain = value.chain === undefined ? origin : parseChain(value.chain, 'chain');
-  return { origin, call: parseCall(value, chain), id, sender, ...gasOptions(value.gas) };
+  return { origin, call: parseCall(value, chain), id, sender, ...treeGasOptions(value.gas) };
 }
 
 export async function composeFile(az: AztecSession, request: FileRequest) {

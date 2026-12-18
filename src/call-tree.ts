@@ -1,10 +1,11 @@
 import type { Address, Hex } from 'viem';
-import { deliveryGas, type DeliveryGas } from './gas.ts';
+import { gasAt, gasSchedule, matchesSchedule, type GasSchedule, type DeliveryGas } from './gas.ts';
+import { MAX_CROSSINGS } from './limits.ts';
 import { callFields, pack } from './custom-codec.ts';
 
 // Row IDs are one-based preorder offsets. Zero represents the user's local
 // transaction, not a call across chains.
-export const MAX_CROSSINGS = 16;
+export { MAX_CROSSINGS };
 export type CallIdentity = {
   // The non-Ethereum endpoint on the L1 projection of a joint tree.
   rollupId?: number;
@@ -95,8 +96,8 @@ export function discardsAztecLogs(plan: readonly UnquotedCall[], index: number) 
   return false;
 }
 
-export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: Inspect, budget?: Partial<DeliveryGas>) {
-  const gas = deliveryGas(budget);
+export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: Inspect, budget?: Partial<GasSchedule>) {
+  const schedule = gasSchedule(budget);
   const calls: UnquotedCall[] = [];
   async function visit(focus: number, onEthereum: boolean): Promise<void> {
     for (;;) {
@@ -147,11 +148,14 @@ export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: I
         throw Error('Invalid direction or mutable call under a static EEZ frame');
       }
       callFields(probe.missing.data);
-      calls.push({ ...probe.missing, gas, parent: focus, rollback: 0 });
+      calls.push({ ...probe.missing, gas: gasAt(schedule, calls, focus), parent: focus, rollback: 0 });
       await visit(calls.length, !onEthereum);
     }
   }
   await visit(0, fromEthereum);
   if (!calls.length) throw Error('The application made no EEZ proxy calls. Use the local chain RPC for this transaction');
+  if (!matchesSchedule(schedule, calls)) {
+    throw Error('Gas schedule has unused overrides or changes a reused EEZ reply');
+  }
   return calls as TreeCall[];
 }

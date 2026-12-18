@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { zeroAddress, zeroHash, type Hex } from 'viem';
 import { pack, unpack, callFields } from '../../src/custom-codec.ts';
 import { readComposeFile } from '../../src/compose-file.ts';
-import { deliveryGas, gasOptions } from '../../src/gas.ts';
+import { deliveryGas, gasAt, gasOptions, gasSchedule, matchesSchedule, treeGasOptions } from '../../src/gas.ts';
 import { program } from '../../src/replies.ts';
 import { discoverTree, type TreeCall } from '../../src/call-tree.ts';
 
@@ -23,11 +23,31 @@ for (const invalid of [-1, 1.5, NaN, 2 ** 32, true, '100', null]) {
   assert.throws(() => deliveryGas({ aztecL2: invalid }), /uint32/);
 }
 assert.throws(() => deliveryGas({ gasLeft: 1 }), /Unknown/);
+assert.deepEqual(treeGasOptions({ ethereum: 0, byDepth: {}, byCall: {} }), {});
+for (const overrides of [null, false, [], { 0: { ethereum: 1 } }, { 17: { aztecDa: 1 } }, { '01': { aztecL2: 1 } },
+  { 1: {} }, { 2: { aztecL2: -1 } }, { 3: { ethereum: 2 ** 32 } }, { 4: { unknown: 1 } }]) {
+  assert.throws(() => gasSchedule({ byDepth: overrides }));
+  assert.throws(() => gasSchedule({ byCall: overrides }));
+}
+const schedule = gasSchedule({ ethereum: 500_000, aztecL2: 300_000, byDepth: { 2: { ethereum: 123, aztecDa: 9 } },
+  byCall: { 3: { ethereum: 0, aztecL2: 0xffffffff } } });
+const forest = [0, 1, 1, 0].map(parent => ({ parent }));
+const expanded = forest.map(({ parent }, i) => ({ parent, gas: gasAt(schedule, forest, parent, i + 1) }));
+assert.deepEqual(expanded.map(c => c.gas), [
+  { ethereum: 500_000, aztecL2: 300_000, aztecDa: 0 }, { ethereum: 123, aztecL2: 300_000, aztecDa: 9 },
+  { ethereum: 0, aztecL2: 0xffffffff, aztecDa: 9 }, { ethereum: 500_000, aztecL2: 300_000, aztecDa: 0 },
+]);
+assert.ok(matchesSchedule(schedule, expanded));
+assert.ok(!matchesSchedule(schedule, expanded.slice(0, 2)));
+assert.ok(!matchesSchedule({ ...schedule, byDepth: { ...schedule.byDepth, 3: { ethereum: 5 } } }, expanded));
+assert.throws(() => matchesSchedule(schedule, [{ ...expanded[0], parent: 1 }]), /parent/);
 const row: TreeCall = { parent: 0, isStatic: true, success: true, fromEthereum: true, evmApp: zeroAddress,
   noirApp: zeroHash, rollback: 0, data: '0x12345678', result: '0x' };
 assert.equal((await program(Array(16).fill(row), true)).length, 16);
 await assert.rejects(program(Array(17).fill(row), true), /row count/);
 const withChunks = (count: number) => ({ ...row, data: ('0x12345678' + 'ff'.repeat(16 * count)) as Hex });
+const policyRows = await program([row, { ...row, gas: { ethereum: 0, aztecL2: 0xffffffff, aztecDa: 0xffffffff } }], true);
+assert.equal(policyRows[1][27] >> 39n, (1n << 65n) - 1n);
 // The v16 router could fit 9 control slots + 16 * 3 incoming slots + 6
 // nonempty chunks. Setting both gas dimensions must preserve this budget.
 for (const settle of [false, true]) {
@@ -51,6 +71,19 @@ const nested = await discoverTree(true, async calls => {
 });
 assert.deepEqual(nested.map(c => c.rollback), [3, 1]);
 console.log('PASS speculative probes preserve exited spans and final replay restores all rollback masks');
+
+// A caught failed call can reuse the same physical EEZ row. A second
+// budget for that row cannot be applied, even if the request is well formed.
+const retry = (gas: Parameters<typeof discoverTree>[3]) => discoverTree(true, async calls => {
+  if (!calls.length) return { missing };
+  if (calls.length === 1) return { retry: 1 };
+  return { done: true };
+}, async () => ({ success: false, result: '0x' }), gas);
+const retried = await retry({ aztecDa: 64 });
+assert.equal(retried[1].gas?.aztecDa, 64);
+await assert.rejects(retry({ aztecDa: 64, byCall: { 2: { aztecDa: 128 } } }), /reused EEZ reply/);
+await assert.rejects(retry({ byDepth: { 2: { aztecL2: 500 } } }), /unused overrides/);
+console.log('PASS gas schedules reject unused depths and incompatible caps for reused replies');
 
 const dir = mkdtempSync(join(tmpdir(), 'eez-bounds-'));
 try {

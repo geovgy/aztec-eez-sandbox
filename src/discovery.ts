@@ -11,10 +11,10 @@ import { foundry } from 'viem/chains';
 import { deployer, ethereum, settlementABI } from './ethereum.ts';
 import { artifact, read, root, rollupId } from './state.ts';
 import { children, rollbackMasks, staticRoot, type Inspect, type UnquotedCall } from './call-tree.ts';
-import type { DeliveryGas } from './gas.ts';
+import type { GasSchedule } from './gas.ts';
 import { virtualAddress } from './custom-codec.ts';
 
-export type OuterCall = { to: Address; data: Hex; gas?: Partial<DeliveryGas> };
+export type OuterCall = { to: Address; data: Hex; gas?: Partial<GasSchedule> };
 export type Frame = { from: Address; to?: Address; type: string; input: Hex; output?: Hex; value?: Hex; calls?: Frame[]; error?: string; revertReason?: string };
 const functions = parseAbi([
   'function executeCrossChainCall(address source, bytes data) returns (bytes)',

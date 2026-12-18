@@ -12,7 +12,7 @@ import { type AztecSession, checkpointWait } from './aztec.ts';
 import { operationId, requireDiscovery, resolveRequestedSender } from './custom.ts';
 import { callFields, hexBytes, noirAddress } from './custom-codec.ts';
 import { ethereum } from './ethereum.ts';
-import { gasOptions, type DeliveryGas } from './gas.ts';
+import { treeGasOptions, type GasSchedule } from './gas.ts';
 import { discoverTree } from './call-tree.ts';
 import { withEthereumReplay } from './discovery.ts';
 import { awaitOutcome, existingOperation } from './operations.ts';
@@ -72,13 +72,13 @@ export function directCall(call: AztecCall) {
     hideMsgSender: false, isStatic: false, args: args.map(arg => new Fr(arg)) });
 }
 
-export function composeAztec(az: AztecSession, to: string, input: Hex, operation?: Hex, sender?: Hex, gas?: Partial<DeliveryGas>) {
+export function composeAztec(az: AztecSession, to: string, input: Hex, operation?: Hex, sender?: Hex, gas?: Partial<GasSchedule>) {
   requireDirectAztec();
   const request = { to: noirAddress(to), data: hexBytes(input, 'outer Noir calldata') };
   return composeAztecRequest(az, request, [directCall(request)], operation, sender, gas);
 }
 
-export async function composeAztecBatch(az: AztecSession, calls: (AztecCall & { chain: 'ethereum' | 'aztec' })[], operation?: Hex, sender?: Hex, gas?: Partial<DeliveryGas>) {
+export async function composeAztecBatch(az: AztecSession, calls: (AztecCall & { chain: 'ethereum' | 'aztec' })[], operation?: Hex, sender?: Hex, gas?: Partial<GasSchedule>) {
   requireDirectAztec();
   if (!calls.length || calls.length > APP_MAX_CALLS) throw Error(`Expected one to ${APP_MAX_CALLS} calls`);
   const router = await sourceRouter(az);
@@ -103,11 +103,11 @@ export async function composeAztecBatch(az: AztecSession, calls: (AztecCall & { 
 }
 
 async function composeAztecRequest(az: AztecSession, request: AztecCall, apps: FunctionCall[], operation?: Hex,
-  requestedSender?: Hex, gas?: Partial<DeliveryGas>) {
+  requestedSender?: Hex, gas?: Partial<GasSchedule>) {
   const id = operationId(operation);
   const sender = resolveRequestedSender(az, false, requestedSender);
   const from = az.account(sender);
-  const bound = { ...request, ...gasOptions(gas), data: bindAztecSender(request.data, from.equals(az.user) ? undefined : sender) };
+  const bound = { ...request, ...treeGasOptions(gas), data: bindAztecSender(request.data, from.equals(az.user) ? undefined : sender) };
   const existing = await existingOperation(az, id, bound, operation !== undefined, from.toString());
   if (existing.receipt) return existing.receipt;
   const payload = (calls: FunctionCall[]) => new ExecutionPayload(calls, [], []);

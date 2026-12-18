@@ -13,6 +13,7 @@ pub contract SourceRouter {
     global MAX_ROWS: u32 = 16;
     global WIDTH: u32 = 20;
     global MAX_GAS: u32 = 4294967295;
+    global SENDER_FACTOR: Field = 18446744073709551616;
 
     // Row layout: parent, inclusive subtree end, direction, static, ready,
     // Noir address, EVM address, selector, key or outcome hash, success, bytes.
@@ -27,7 +28,7 @@ pub contract SourceRouter {
         destinations: Map<AztecAddress, PublicMutable<Field, Context>, Context>,
         operation: PublicMutable<Field, Context>,
         initiator: PublicMutable<AztecAddress, Context>,
-        delivery: PublicMutable<Field, Context>,
+        from_ethereum: PublicMutable<bool, Context>,
         cursor: PublicMutable<u32, Context>,
         mutable_position: PublicMutable<u32, Context>,
         count: PublicMutable<u32, Context>,
@@ -70,10 +71,8 @@ pub contract SourceRouter {
         assert((count <= MAX_ROWS) & (probe <= count), "invalid tree size");
         self.storage.operation.write(id);
         self.storage.initiator.write(sender);
-        // Keep the v16 control-slot budget. Bit 0 is the direction, bits
-        // 1..32 and 33..64 hold the two independent uint32 gas ceilings.
-        let delivery = (from_ethereum as u128) | ((l2_gas as u128) << 1) | ((da_gas as u128) << 33);
-        self.storage.delivery.write(delivery as Field);
+        self.storage.from_ethereum.write(from_ethereum);
+        let default_gas = (l2_gas as u64) | ((da_gas as u64) << 32);
         self.storage.cursor.write(1);
         self.storage.mutable_position.write(0);
         self.storage.count.write(count);
@@ -110,11 +109,20 @@ pub contract SourceRouter {
                     ((row[3] as u128) << 11) | ((row[4] as u128) << 12) |
                     ((row[7] as u128) << 13) | ((length as u128) << 45) | (present << 54) |
                     ((row[9] as u128) << 70) | ((((row[2] == 1) & (row[8] != 0)) as u128) << 71) |
-                    ((row[27] as u128) << 72);
+                    (((row[27] as u128) & 0x7fffffffff) << 72);
                 self.storage.rows.at(base).write(meta as Field);
                 if row[2] == 1 {
                     self.storage.rows.at(base + 1).write(row[5]);
-                    self.storage.rows.at(base + 2).write(row[6]);
+                    // Bits 39..102 of flags hold the two per-delivery u32
+                    // limits. Bit 103 distinguishes explicit zeros from the
+                    // default. A 160-bit sender leaves room for both limits
+                    // in its existing slot without changing lookup identity.
+                    let limits = (row[27] as u128) >> 39;
+                    assert((limits >> 64) <= 1, "invalid gas flags");
+                    let gas = if (limits >> 64) == 1 { limits as u64 } else { default_gas };
+                    let packed = row[6] * SENDER_FACTOR + gas as Field;
+                    assert(self.internal.sender(packed) == row[6], "invalid packed EEZ sender");
+                    self.storage.rows.at(base + 2).write(packed);
                     if row[8] != 0 { self.storage.rows.at(base + 19).write(row[8]); }
                 } else {
                     self.storage.rows.at(base + 1).write(row[8]);
@@ -138,7 +146,7 @@ pub contract SourceRouter {
     #[external("public")]
     fn execute_inbound() {
         assert((self.msg_sender() == self.storage.initiator.read()) &
-            ((self.storage.delivery.read() as u128 & 1) == 1) & (self.storage.operation.read() != 0), "unexpected inbound execution");
+            self.storage.from_ethereum.read() & (self.storage.operation.read() != 0), "unexpected inbound execution");
         self.internal.deliver_children(0);
     }
 
@@ -152,7 +160,7 @@ pub contract SourceRouter {
         else if offset == 3 { ((meta >> 11) & 1) as Field }
         else if offset == 4 { ((meta >> 12) & 1) as Field }
         else if offset == 5 { self.storage.rows.at(base + 1).read() }
-        else if offset == 6 { self.storage.rows.at(base + 2).read() }
+        else if offset == 6 { self.internal.sender(self.storage.rows.at(base + 2).read()) }
         else if offset == 7 { ((meta >> 13) & 0xffffffff) as Field }
         else if offset == 8 { ((meta >> 70) & 1) as Field }
         else if offset == 9 { ((meta >> 71) & 1) as Field }
@@ -161,6 +169,11 @@ pub contract SourceRouter {
         else if offset == 12 { ((meta >> 104) & 31) as Field }
         else if offset == 13 { ((meta >> 109) & 1) as Field }
         else { ((meta >> 110) & 1) as Field }
+    }
+
+    #[internal("public")]
+    fn sender(packed: Field) -> Field {
+        (packed - (packed as u64) as Field) / SENDER_FACTOR
     }
 
     #[internal("public")]
@@ -257,13 +270,14 @@ pub contract SourceRouter {
     #[internal("public")]
     fn deliver(index: u32, is_static: bool, meta: u128) -> [Field; 20] {
         let app = self.storage.rows.at(index * WIDTH + 1).read();
-        let sender = self.storage.rows.at(index * WIDTH + 2).read();
+        let packed = self.storage.rows.at(index * WIDTH + 2).read();
+        let sender = self.internal.sender(packed);
         let selector = ((meta >> 13) & 0xffffffff) as Field;
         let router = self.storage.inbound_router.read();
-        let delivery = self.storage.delivery.read() as u128;
+        let delivery = packed as u64;
         let method = comptime { FunctionSelector::from_signature("deliver_tree(u32,Field,Field,u32,[Field;17],u32,u32)") };
         let calldata = [method.to_field(), index as Field, app, sender, selector].concat(self.internal.row_bytes(index, meta))
-            .concat([((delivery >> 1) & 0xffffffff) as Field, (delivery >> 33) as Field]);
+            .concat([(delivery & 0xffffffff) as Field, (delivery >> 32) as Field]);
         if is_static {
             avm::call_static(MAX_GAS, MAX_GAS, router, calldata);
         } else {

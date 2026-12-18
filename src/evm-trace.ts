@@ -79,12 +79,26 @@ export async function verifyEthereumTrace(trace: Frame, tree: readonly Row[], re
         found.slice(0, found.length - expected.length).some(hit => hit.frame.type !== 'STATICCALL')) {
       throw Error('Ethereum execution changed its EEZ deliveries in scope ' + parent);
     }
-    // A rejected static candidate spends real gas too. Check every
-    // speculative dispatch against the operation's per-delivery ceiling.
-    for (const { frame: attempt } of found.slice(0, found.length - expected.length)) {
-      const { args: [, cap] } = decodeFunctionData({ abi: dispatchABI, data: attempt.input });
-      if (cap !== BigInt(tree[parent - 1].gas.ethereum)) throw Error('Static candidate gas changed');
+    // A rejected static candidate spends gas under its own callback caps.
+    // Match whole callback groups in table order. Their observed results may
+    // differ from the quote (that is precisely why EEZ tries the next row).
+    const rejected = found.slice(0, found.length - expected.length);
+    let consumed = 0;
+    const key = tree[parent - 1];
+    for (let i = 0; consumed < rejected.length && i < parent - 1; ++i) {
+      const candidate = tree[i];
+      if (!candidate.fromEthereum || !candidate.isStatic || candidate.data !== key.data ||
+          !addressEquals(candidate.evmApp, key.evmApp) || !addressEquals(proxies.get(candidate), proxies.get(key))) continue;
+      const group = children(i + 1);
+      if (!group.length || consumed + group.length > rejected.length) continue;
+      if (group.every(({ call }, offset) => {
+        const attempt = rejected[consumed + offset].frame;
+        const { args: [target, cap, data] } = decodeFunctionData({ abi: dispatchABI, data: attempt.input });
+        return call.isStatic && addressEquals(attempt.to, proxies.get(call)) && addressEquals(target, call.evmApp) &&
+          data === call.data && cap === BigInt(call.gas.ethereum);
+      })) consumed += group.length;
     }
+    if (consumed !== rejected.length) throw Error('Static candidate gas or callback changed');
     const hits = found.slice(found.length - expected.length);
     expected.forEach(({ call, id }, i) => {
       const { frame: hit, rolledBack } = hits[i];
