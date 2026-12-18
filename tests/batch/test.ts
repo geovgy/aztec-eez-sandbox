@@ -214,6 +214,38 @@ async function run() {
   await roots(17, 23);
   console.log('PASS latest context binds the actual candidate timestamp and parent with optional sender binding disabled');
 
+  const head = await rpc.getBlock({ blockTag: 'latest' });
+  const next = { registry, selections, entries: [transition(b, [update(a, 17, 18), update(b, 23, 24)])],
+    blockNumber: head.number, callData: hash(1003), sender: account };
+  const pinned = await proveBatch(next);
+  assert.equal(pinned.batch.blockNumber, head.number);
+  for (const row of pinned.rows) assert.equal(row.customData, concatHex([zeroHash, head.hash]));
+  assert.ok((await proveBatch({ ...next, blockNumber: 0n })).rows.every(row => row.customData === '0x'));
+  await assert.rejects(proveBatch({ ...next, blockNumber: head.number + 1n }), /BlockHashUnavailable/);
+  const [wrong, right] = await block([
+    [registry, postBatch({ ...pinned.batch, blockNumber: head.number - 1n }), false],
+    [registry, postBatch(pinned.batch)],
+  ]);
+  assert.equal(wrong.blockNumber, head.number + 1n);
+  assert.equal(right.blockNumber, head.number + 1n);
+  assert.equal((await rpc.getBlock({ blockHash: right.blockHash })).parentHash, head.hash);
+  const [verified] = parseEventLogs({ abi: abis.EEZ, eventName: 'BatchPosted', logs: right.logs });
+  assert.equal(verified.args.sharedPublicInput, pinned.shared);
+  for (const [i, manager] of [one.manager, two.manager].entries()) {
+    assert.equal(pinned.rows[i].customData, await rpc.readContract({ address: manager, abi: abis.Rollup,
+      functionName: 'getCustomData', args: [head.number], blockNumber: right.blockNumber }));
+  }
+  await roots(18, 24);
+  console.log('PASS both managers bind L1 head', head.number, head.hash, 'for inclusion in block', right.blockNumber);
+  await anvil.mine({ blocks: 254 });
+  const oldest = { ...next, entries: [transition(a, [update(a, 18, 19), update(b, 24, 25)])] };
+  const edge = await proveBatch(oldest);
+  const last = await tx(registry, postBatch(edge.batch));
+  assert.equal(last.blockNumber, head.number + 256n);
+  await roots(19, 25);
+  await assert.rejects(proveBatch(oldest), /BlockHashUnavailable/);
+  console.log('PASS numbered L1 context works at age 256 and expires before a 257th block');
+
   // Execute the unmodified upstream L2 consumer on Anvil. The live Noir
   // consumer is checked independently in the two-node suite.
   const l2 = await deploy('EEZL2', [a, account, false, account]);

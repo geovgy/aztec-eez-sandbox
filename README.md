@@ -408,7 +408,9 @@ Both publishers stage signed blob transactions. Anvil includes the two checkpoin
 
 ## EEZ batches
 
-The [batch API](src/batch.ts) also works independently of the atomic composer. `proveBatch` accepts entries, static entries, expected roots and a verifier subset per rollup. It reads the managers’ keys and custom data, builds the shared commitment, and calls each selected proof provider with its own public input. For a blob transaction supply the versioned hashes in index order and send the corresponding sidecars. For the latest-block context supply the candidate timestamp and parent hash.
+The [batch API](src/batch.ts) also works independently of the atomic composer. `proveBatch` accepts entries, static entries, expected roots and a verifier subset per rollup. It reads the managers’ keys and custom data, builds the shared commitment, and calls each selected proof provider with its own public input. For a blob transaction supply the versioned hashes in index order and send the corresponding sidecars.
+
+Set `blockNumber` to a mined L1 height to bind that block, including the current head for next-block posting. The API queries each manager in Anvil’s pending block. The pinned managers accept the preceding 256 blocks at inclusion. Zero omits the context. Use `latestContext` with the candidate timestamp and parent hash to bind the posting block’s context instead.
 
 `postBatch`, `postMeta`, `executeL2Txs`, `loadTable` and `executeIncoming` return transaction calldata. The caller controls signing and same-block inclusion. [The batch tests](tests/batch/test.ts) show immediate execution, static and mutable meta calls, deferred L2 transactions, partial queue replacement and block expiry. They use the pinned Solidity EEZ and EEZL2 contracts on Anvil. The Aztec adapter loads and consumes its own Noir reply table in the wallet transaction.
 

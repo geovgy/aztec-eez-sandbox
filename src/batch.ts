@@ -110,8 +110,11 @@ export async function proveBatch(plan: BatchPlan) {
       customData = encodeAbiParameters(parseAbiParameters('uint256,bytes32'),
         [plan.candidate.timestamp, plan.candidate.parentHash]);
     } else {
+      // The first possible posting is in the next block. Ask each manager
+      // for its own context there, where BLOCKHASH can see the current
+      // head and the oldest usable ancestor is one block newer.
       customData = await rpc.readContract({ address: manager, abi: abis.Rollup,
-        functionName: 'getCustomData', args: [blockNumber] });
+        functionName: 'getCustomData', args: [blockNumber], blockTag: 'pending' });
     }
     return { keys, customData };
   }));

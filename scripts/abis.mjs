@@ -4,7 +4,7 @@ const contracts = {
   EEZ: ['postAndVerifyBatch', 'BatchPosted', 'getOrCreateCrossChainProxy', 'InvalidProof', 'InvalidProofSystemConfig', 'ExpectedRootMismatch', 'AllImmediateL2TxsFailed', 'RollingHashMismatch', 'executeL2Txs', 'rollupCounter', 'registerRollup', 'RollupCreated', 'rollups', 'entryQueueIndex', 'queueLength', 'CallsReverted', 'computeCrossChainProxyAddress'],
   LocalRegistry: ['checkDelivery', 'batchPreview'],
   LocalBatchPreview: ['quote', 'CallFailed'],
-  Rollup: ['setRoot', 'ThresholdNotMet', 'ProofSystemNotAllowed', 'initialize', 'getCustomData', 'checkProofSystemsAndGetVkeys', 'threshold', 'verificationKey', 'addProofSystem', 'setThreshold', 'updateVerificationKey', 'rollupId'],
+  Rollup: ['setRoot', 'ThresholdNotMet', 'ProofSystemNotAllowed', 'BlockHashUnavailable', 'initialize', 'getCustomData', 'checkProofSystemsAndGetVkeys', 'threshold', 'verificationKey', 'addProofSystem', 'setThreshold', 'updateVerificationKey', 'rollupId'],
   LocalBatchBuilder: ['jointEntry'],
   JointSettlement: ['prepare', 'settle', 'completed', 'epochSystem', 'native', 'registry', 'publisher', 'Settled'],
   BatchExecutor: ['post', 'MetaExecuted', 'executeMetaCrossChainTransactions'],
