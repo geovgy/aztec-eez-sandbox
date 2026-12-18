@@ -10,7 +10,7 @@ import { runOperation, values } from '../../src/operations.ts';
 import { proofBrokers, proofWindow } from '../../src/proof-config.ts';
 import { settlementInputs } from '../../src/settled-request.ts';
 import { artifact, read } from '../../src/state.ts';
-import { verifyTiming } from './measure.ts';
+import { checkRejectedApplication, verifyTiming } from './measure.ts';
 
 const { native, proofMode, proofWindowMs, epochVerifier, domain } = read('network');
 assert.equal(proofMode, 'native');
@@ -20,7 +20,11 @@ const rpc = ethereum();
 const az = await aztec();
 try {
   const before = await values(az);
+  const parent = (await rpc.getBlock()).hash;
   const result = await runOperation(az, true);
+  if (result.status === 'reverted' && result.reason === 'Aztec proof missed its publication window') {
+    await checkRejectedApplication(az, parent, before, result);
+  }
   assert.equal(result.status, 'settled', JSON.stringify(result));
   const next = before.aztecCounter + 1;
   assert.equal(result.result, next);

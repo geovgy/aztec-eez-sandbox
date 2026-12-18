@@ -8,7 +8,7 @@ The sandbox uses the Aztec v6.0.0 automine sequencer and a private Anvil builder
 | `make test-proof` | A checksummed v6 [epoch proof](https://github.com/aztec-labs-eng/aztec-node/blob/d2e67c1d938f06a6476dd7d4bd01e73771923dd1/yarn-project/end-to-end/src/fixtures/dumps/epoch_proof_result.json) and an independent EEZ signature | The deployed v6 Honk verifier and EEZ in one posting |
 | `make test-circuits` | Checkpoints built from fresh wallet transactions, including a deliberately missed deadline | The v6 rollup circuit simulator, then the native development verifier and EEZ |
 | `make test-multi-sim` | Two serial circuit simulations, including a deadline after one signed proposal | Both sequencers, the shared worker lock and the joint publication guard |
-| `make test-prover-broker` | Interrupted and retried jobs, a mismatched root result and a successful new checkpoint | The v6 broker, three agents with simulated circuits, a separate sequencer and Anvil |
+| `make test-prover-broker` | Interrupted and retried jobs, a mismatched root result, application expiry and a successful new checkpoint | The v6 broker, three agents with simulated circuits, a separate sequencer and Anvil |
 | `EEZ_PROOF_MODE=native make test-prover-broker` | A native sequencer receives simulated circuit outputs for its actual candidate | The native proof preflight rejects deployment with no proposal, proof or tip advance |
 | `make test-native-workers` | Interrupted bb processes and fresh inbox proofs, directly and through a broker | Process exit checks and the v6 native verifier |
 | `make test-native-timing` | Fresh deployment and one Ethereum → Aztec request | The native verifier, EEZ and the builder's timing record for each block |
@@ -62,6 +62,8 @@ Both native settlement tests first run `make test-native-workers`. The first inb
 
 The [single-rollup test](../tests/proof/publication.ts) checks a stale L1 parent and expiry under lock contention. The [joint replay](../tests/multi/replay.ts) mines the complete signed block on an isolated fork, advances the builder's test clock to the deadline and checks that neither the block nor a timing record survives. The [journal test](../tests/batch/recovery.ts) separately verifies the recovered decision time of an accepted block.
 
+The [broker test](../tests/proof/broker-settlement.ts) stalls the application's final root proof after a successful deployment. The checkpoint keeps its original 72-second deadline. The test checks that the sequencer cancels the broker job before the worker’s own timeout, replay returns the same rejection, the L1 head and both tips stay unchanged, and both applications keep their starting values. A new request then settles on the same network. This test uses simulated circuits and a real wall clock.
+
 The [joint deadline test](../tests/multi/deadline.ts) delays the second wallet send until the first sequencer has simulated its proof and signed its proposal. It waits until the peer holds the worker lock, then expires the saved joint deadline. It requires the peer to stop without staging, the lock to become available, both states to stay unchanged and a repeat request to return the same rejection. The suite then settles the same direct call with a fresh ID, followed by a nested call through Ethereum.
 
 ## Dedicated prover workers
@@ -113,7 +115,7 @@ The manual GitHub Actions run offers the same choice under `broker_agents`. Leav
 
 The second transaction used 1,844,090 gas. The receipt, proven tip and EEZ registry all agreed on checkpoint 2. The application test recovered the original result without another increment. The root rollup circuit alone took 401 seconds on that checkpoint. This host can include an already prepared bundle within a slot. It cannot generate a fresh native proof within that slot. The default local experience uses mock proving.
 
-The [strict x64 test](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50387373148) and the [strict Arm64 test](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50395697575) both stopped before publishing the deployment. The table shows fresh runs on standard four-CPU, 16 GB GitHub-hosted Linux runners with a 20-minute checkpoint budget and stock binaries. Each row is a single run on shared hardware. The deployment and application totals include preparation and inclusion.
+The [strict x64 test](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50387373148) and the [strict Arm64 test](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50395697575) both stopped before publishing the deployment. A [second Arm64 check](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50405065607) confirmed that expiry left both tips at zero with no L1 proposal or proof event. The table shows fresh runs on standard four-CPU, 16 GB GitHub-hosted Linux runners with a 20-minute checkpoint budget and stock binaries. Each row is a single run on shared hardware. The deployment and application totals include preparation and inclusion.
 
 | Host and bb setting | Deployment total | Application total | Application inclusion | Application epoch root |
 |---|---:|---:|---:|---:|
@@ -126,6 +128,12 @@ The [strict x64 test](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/5
 The application’s transaction base, block root, checkpoint root and epoch root depend on one another. In the Arm64 run with bb's default MSM, those four proofs took 39,781 ms, 5,989 ms, 35,463 ms and 60,643 ms. They consumed 141,876 ms before counting the initial proofs, witness generation, verification and inclusion. The [strict two-agent run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50397604971) also expired during deployment. The broker scheduled concurrent jobs with two threads each and reserved four threads for an exclusive job. This did not establish an end-to-end speedup on four CPUs.
 
 The two-vCPU VM also ran both checkpoints through one dedicated local broker agent. Preparation took 643,129 ms and 777,336 ms. Inclusion took 2,070 ms and 401 ms. Other tests shared the VM during that run. A further test of the in-process prover with a different scratch allocator took 549,619 ms and 616,017 ms end to end. All four proofs passed independent verification with the pinned keys and all four one-bit mutations failed verification.
+
+A two-agent trial on the same VM ran out of memory during the second checkpoint. Compressing temporary data for both the checkpoint and epoch roots allowed a fresh run to finish. The two checkpoints took 710,028 ms and 796,971 ms end to end. The broker used one thread per concurrent proof and two per exclusive rollup proof. Offline verification accepted both signed blocks and their proofs and rejected a one-bit change to each proof.
+
+### Full native suites
+
+Two four-CPU Arm64 runs exercised both directions, late reverts, stale results and receipt recovery. Each generated ten epoch proofs and published eight blocks. The [in-process run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50394070466) took 176,860 ms for the Ethereum → Aztec checkpoint and 181,048 ms for Aztec → Ethereum. The [two-agent broker run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50399659247) took 223,638 ms and 223,843 ms. These totals cover the settlement checkpoints. Aztec-origin calls also need an earlier transaction to load the reply table.
 
 ### Earlier joint and full single-rollup runs
 

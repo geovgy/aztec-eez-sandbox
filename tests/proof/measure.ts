@@ -3,8 +3,10 @@ import { getAbiItem, type Hex } from 'viem';
 import { SLOT_MS, type ProofClock } from '../../src/proof-timing.ts';
 import { readdirSync } from 'node:fs';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
+import type { AztecSession } from '../../src/aztec.ts';
 import { verifyEpoch } from '../../src/epoch-verifier.ts';
-import { ethereum } from '../../src/ethereum.ts';
+import { ethereum, settlementABI } from '../../src/ethereum.ts';
+import { runOperation, values } from '../../src/operations.ts';
 import { has, read, stateDir } from '../../src/state.ts';
 
 export function verifyTiming(block: { hash: Hex; parentHash: Hex; number: bigint; transactions: readonly Hex[] },
@@ -61,4 +63,27 @@ export async function checkRejectedDeployment(reason: string, { allowPrepared = 
     const event = getAbiItem({ abi: RollupAbi, name });
     assert.equal((await rpc.getLogs({ address: native, event, fromBlock: 0n })).length, 0);
   }
+}
+
+// Both cold timing tests begin with exactly one accepted setup checkpoint.
+// An expired application must leave that checkpoint and the L1 head intact,
+// even when the caller repeats the request after losing the response.
+export async function checkRejectedApplication(az: AztecSession, parent: Hex, before: Awaited<ReturnType<typeof values>>,
+  result: { id: Hex; status: string; reason: string }) {
+  assert.equal(result.status, 'reverted');
+  assert.equal(result.reason, 'Aztec proof missed its publication window');
+  const { native, proofMode } = read('network');
+  const { settlement } = read('deployment');
+  const rpc = ethereum();
+  assert.deepEqual(await runOperation(az, true, { id: result.id }), result);
+  assert.deepEqual(await values(az), before);
+  assert.equal((await rpc.getBlock()).hash, parent);
+  assert.equal(await rpc.readContract({ address: settlement, abi: settlementABI(),
+    functionName: 'completed', args: [result.id] }), false);
+  for (const functionName of ['getPendingCheckpointNumber', 'getProvenCheckpointNumber'] as const) {
+    assert.equal(await rpc.readContract({ address: native, abi: RollupAbi, functionName }), 1n);
+  }
+  assert.equal(readdirSync(stateDir()).filter(name => name.startsWith('publication-')).length, 1);
+  assert.ok(!has('receipt-' + result.id));
+  console.log('PASS', proofMode, 'application expiry and replay preserved the L1 head, both tips and both applications');
 }

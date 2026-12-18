@@ -12,10 +12,12 @@ import { aztec } from '../../src/aztec.ts';
 import { ethereum } from '../../src/ethereum.ts';
 import { runOperation, values } from '../../src/operations.ts';
 import { proverId } from '../../src/proof-config.ts';
+import { SLOT_MS } from '../../src/proof-timing.ts';
+import { proofSignal } from '../../src/proof-window.ts';
 import { connectProver } from '../../src/prover-broker.ts';
 import { startProverService } from '../../src/prover-service.ts';
 import { has, read } from '../../src/state.ts';
-import { checkRejectedDeployment, verifyTiming } from './measure.ts';
+import { checkRejectedApplication, checkRejectedDeployment, verifyTiming } from './measure.ts';
 
 if (!process.env.EEZ_RUN_DIR || has('network') || !['simulate', 'native'].includes(process.env.EEZ_PROOF_MODE ?? '')) {
   throw Error('Use make test-prover-broker');
@@ -34,6 +36,7 @@ const exclusive = new Proxy(worker, { get(target, key) {
 const prove = worker.getRootRollupProof.bind(worker);
 let first: Awaited<ReturnType<typeof prove>> | undefined;
 let calls = 0;
+let interruptedRoot = false;
 // Submit other work from a separate client during the first exclusive job.
 // One request is cancelled in the queue. The other must resume on release.
 const probe = (n: number) => InboxParityPrivateInputs.fromMessages([new Fr(n)], Fr.ZERO, proverId.toField());
@@ -63,11 +66,23 @@ worker.getRootRollupProof = async (...args) => {
     assert.equal(probes, 0);
   }
   if (calls === 2 && first) return first;
+  if (calls === 3) {
+    // Stall the final proof. Only the sequencer's original checkpoint
+    // deadline should fire, before the worker's own timeout.
+    const signal = proofSignal();
+    assert.ok(signal);
+    try {
+      await delay(2 * SLOT_MS, undefined, { signal });
+    } finally {
+      interruptedRoot = signal.aborted && signal.reason?.name === 'AbortError';
+    }
+    throw Error('Checkpoint expiry did not interrupt the root proof');
+  }
   const result = await prove(...args);
   first ??= result;
   return result;
 };
-const service = await startProverService(shared, 72_000, 3, 0, exclusive);
+const service = await startProverService(shared, 2 * SLOT_MS, 3, 0, exclusive);
 const network = (action: 'up' | 'down') => promisify(execFile)('bash', ['scripts/network.sh', action],
   { env: { ...process.env, EEZ_PROVER_BROKERS: service.url } });
 async function simulatedSettlement() {
@@ -89,8 +104,17 @@ async function simulatedSettlement() {
     await tips(1n);
     assert.deepEqual(await values(az), before);
     console.log('PASS stale broker output rejected before either tip or application advanced');
-    const success = await runOperation(az, true);
+    assert.equal(read('network').proofWindowMs, SLOT_MS);
+    const parent = (await rpc.getBlock()).hash;
+    const started = Date.now();
+    const expired = await runOperation(az, true);
+    assert.ok(Date.now() - started >= SLOT_MS);
+    await checkRejectedApplication(az, parent, before, expired);
     assert.equal(calls, 3);
+    assert.ok(interruptedRoot);
+    console.log('PASS the original 72-second deadline cancelled the outstanding root job on the remote broker');
+    const success = await runOperation(az, true);
+    assert.equal(calls, 4);
     assert.equal(success.status, 'settled');
     const value = before.aztecCounter + 1;
     assert.deepEqual(await values(az), { ...before, aztecCounter: value, ethereumStored: value });
