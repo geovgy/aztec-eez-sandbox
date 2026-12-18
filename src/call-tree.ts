@@ -103,7 +103,12 @@ export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: I
       const probe = await (onEthereum ? evm : aztec)(calls, focus);
       const siblings = children(calls, focus);
       if (probe.rollbacks) {
-        siblings.forEach(({ call }, i) => { call.rollback = probe.rollbacks?.[i] ?? 0; });
+        // An unanswered crossing can unwind its caller during discovery.
+        // The destination still sees the earlier writes in all frames open
+        // at that call. Preserve only already-exited rollback spans here.
+        // The complete replay supplies the final masks for every sibling.
+        const open = 'missing' in probe ? probe.rollbacks[siblings.length] ?? 0 : 0;
+        siblings.forEach(({ call }, i) => { call.rollback = (probe.rollbacks?.[i] ?? 0) & ~open; });
       }
       if ('done' in probe) {
         if (focus !== 0) throw Error('Discovery did not complete the selected crossing');
@@ -142,7 +147,7 @@ export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: I
         throw Error('Invalid direction or mutable call under a static EEZ frame');
       }
       callFields(probe.missing.data);
-      calls.push({ ...probe.missing, gas, parent: focus, rollback: probe.rollbacks?.[siblings.length] ?? 0 });
+      calls.push({ ...probe.missing, gas, parent: focus, rollback: 0 });
       await visit(calls.length, !onEthereum);
     }
   }

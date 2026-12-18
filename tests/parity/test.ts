@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
-import { type Abi, type Address, type Hex, encodeFunctionData, parseAbi, parseEventLogs, toHex } from 'viem';
+import { MAX_TOTAL_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX } from '@aztec-labs/constants';
+import { TxHash } from '@aztec-labs/stdlib/tx';
+import { type Abi, type Address, type Hex, encodeErrorResult, encodeFunctionData, parseAbi, parseEventLogs, toHex } from 'viem';
 import { aztec, checkpointWait } from '../../src/aztec.ts';
 import { composeAztec, composeAztecBatch, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
 import { compose, quoteEthereum, registerProxy } from '../../src/custom.ts';
@@ -154,19 +156,38 @@ async function capacity() {
   const atLimit = await many(16);
   assert.equal(atLimit.status, 'settled');
   assert.deepEqual(atLimit.results, Array(16).fill(word(0)));
-  const fill = (write: boolean) => compose(az, { to: address,
-    data: encodeFunctionData({ abi, functionName: 'fillSlots', args: [write] }) }, undefined, owner.address);
-  assert.equal((await fill(false)).status, 'settled');
+  const fill = (write: boolean, chunks: number) => compose(az, { to: address,
+    gas: write ? { aztecL2: 2_000_000, aztecDa: 100_000 } : undefined,
+    data: encodeFunctionData({ abi, functionName: 'fillSlots', args: [write, chunks] }) }, undefined, owner.address);
+  const packed = await fill(false, 6);
+  assert.equal(packed.status, 'settled');
+  assert.equal(packed.results[14], '0x' + 'ff'.repeat(96) + '00'.repeat(160));
+  let deliveryGas = 0;
+  const changed = await az.withPublicSimulation(output => {
+    if (!output.revertReason) deliveryGas = output.gasUsed.totalGas.l2Gas;
+  }, () => fill(true, 5));
+  assert.equal(changed.status, 'settled');
+  assert.equal(changed.results[15], word(1));
+  assert.equal((await verifyCheckpoint(changed.ethereumTx)).length, 16);
+  const minedCall = await az.node.getTxReceipt(TxHash.fromString(changed.aztecTx), { includeTxEffect: true });
+  // 62 router writes plus the application counter and one protocol fee write.
+  assert.equal(minedCall.txEffect?.publicDataWrites.length, MAX_TOTAL_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX);
+  assert.ok(deliveryGas > 0 && deliveryGas <= (await az.node.getNodeInfo()).txsLimits.gas.l2Gas);
+  console.log('PASS 16 rows plus 6 nonempty chunks, or 5 chunks and a capped application write using', deliveryGas, 'L2 gas');
   const block = await rpc.getBlockNumber({ cacheTime: 0 });
   const checkpoint = await az.node.getCheckpointNumber();
-  await assert.rejects(fill(true), /write|limit|side.effect|public data/i);
+  // With one more chunk the table still fits, but the application write
+  // fails in the AVM. Its empty revert is carried back to the EVM caller.
+  const overflow = encodeErrorResult({ abi: parseAbi(['error AztecRevert(uint256[] data)']), args: [[]] });
+  await assert.rejects(fill(true, 6), { message: /Outer call reverted in discovery/, cause: overflow });
+  await assert.rejects(fill(false, 7), /64 public writes.*63/);
   await assert.rejects(compose(az, { to: address, data: encodeFunctionData({ abi,
     functionName: 'longArgument' }) }, undefined, owner.address), /256 bytes/);
   for (const fail of [false, true]) {
     await assert.rejects(composeAztecBatch(az, [{ chain: 'ethereum', to: address,
       data: encodeFunctionData({ abi, functionName: 'longOutput', args: [fail] }) }]), /256 bytes/);
   }
-  assert.equal(BigInt((await app.methods.ticks().simulate({ from: az.user })).result), 0n);
+  assert.equal(BigInt((await app.methods.ticks().simulate({ from: az.user })).result), 1n);
   assert.equal(await az.node.getCheckpointNumber(), checkpoint);
   await assert.rejects(many(17), /exceeds 16 crossings/);
   assert.equal(await rpc.getBlockNumber({ cacheTime: 0 }), block);

@@ -7,7 +7,7 @@ import { pack, unpack, callFields } from '../../src/custom-codec.ts';
 import { readComposeFile } from '../../src/compose-file.ts';
 import { deliveryGas, gasOptions } from '../../src/gas.ts';
 import { program } from '../../src/replies.ts';
-import type { TreeCall } from '../../src/call-tree.ts';
+import { discoverTree, type TreeCall } from '../../src/call-tree.ts';
 
 for (const size of [0, 1, 15, 16, 17, 255, 256]) {
   const bytes = ('0x' + 'ff'.repeat(size)) as Hex;
@@ -28,10 +28,29 @@ const row: TreeCall = { parent: 0, isStatic: true, success: true, fromEthereum: 
 assert.equal((await program(Array(16).fill(row), true)).length, 16);
 await assert.rejects(program(Array(17).fill(row), true), /row count/);
 const withChunks = (count: number) => ({ ...row, data: ('0x12345678' + 'ff'.repeat(16 * count)) as Hex });
-// 11 control slots + 16 * 3 incoming slots + 4 nonempty chunks = 63.
-assert.equal((await program([...Array(15).fill(row), withChunks(4)], true)).length, 16);
-await assert.rejects(program([...Array(15).fill(row), withChunks(5)], true), /64 public writes.*63/);
+// The v16 router could fit 9 control slots + 16 * 3 incoming slots + 6
+// nonempty chunks. Setting both gas dimensions must preserve this budget.
+for (const settle of [false, true]) {
+  const rows = (chunks: number) => [...Array(15).fill(row), withChunks(chunks)]
+    .map(call => ({ ...call, gas: { ethereum: 0, aztecL2: 0xffffffff, aztecDa: 0xffffffff } }));
+  assert.equal((await program(rows(6), settle)).length, 16);
+  await assert.rejects(program(rows(7), settle), /64 public writes.*63/);
+}
 await assert.rejects(program(Array(3).fill({ ...row, data: '0x' + 'ff'.repeat(260) }), true), /public writes/);
+
+// At the second probe the inner frame has reverted (bit 2), whereas
+// the outer frame (bit 1) is still open at the unanswered crossing.
+const missing = { fromEthereum: true, evmApp: zeroAddress, noirApp: zeroHash, data: row.data, isStatic: false };
+const nested = await discoverTree(true, async calls => {
+  if (!calls.length) return { missing, rollbacks: [1] };
+  if (calls.length === 1) return { missing, rollbacks: [3, 1] };
+  return { done: true, rollbacks: [3, 1] };
+}, async (calls, focus) => {
+  assert.deepEqual(calls.map(c => c.rollback), focus === 1 ? [0] : [2, 0]);
+  return { success: true, result: '0x' };
+});
+assert.deepEqual(nested.map(c => c.rollback), [3, 1]);
+console.log('PASS speculative probes preserve exited spans and final replay restores all rollback masks');
 
 const dir = mkdtempSync(join(tmpdir(), 'eez-bounds-'));
 try {

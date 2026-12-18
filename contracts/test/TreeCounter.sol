@@ -49,11 +49,14 @@ contract TreeCounter is ITreeCounter {
         return ITreeCounter(peer).step(0, type(uint64).max);
     }
 
-    function fillSlots(bool write) external {
+    function fillSlots(bool write, uint8 chunks) external {
         for (uint256 i; i < 14; ++i) ITreeCounter(peer).peek(0);
         bytes32[8] memory data;
-        data[0] = bytes32(type(uint256).max);
-        data[1] = write ? bytes32(uint256(1)) : bytes32(type(uint256).max);
+        // step contributes one nonzero chunk for its deadline.
+        uint256 echoChunks = write ? chunks - 1 : chunks;
+        for (uint256 i; i < echoChunks; ++i) {
+            data[i / 2] |= bytes32(uint256(type(uint128).max) << (i % 2 * 128));
+        }
         ITreeCounter(peer).echo(data);
         if (write) ITreeCounter(peer).step(0, type(uint64).max);
         else ITreeCounter(peer).peek(0);

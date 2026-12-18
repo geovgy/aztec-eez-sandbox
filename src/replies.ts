@@ -78,10 +78,10 @@ export async function program(calls: readonly UnquotedCall[], settle: boolean) {
       BigInt(call.noirApp), BigInt(call.evmApp), selector, key, call.success === false ? 0n : 1n,
       ...(call.fromEthereum ? args : result), flags];
   }));
-  // begin writes eleven control slots. Count distinct row slots exactly
-  // as the sparse Noir encoder does, before asking the wallet to simulate.
+  // begin packs the gas ceilings into its direction slot. Account for
+  // the nine controls plus exactly the slots written by the sparse encoder.
   const slots = rows.reduce((n, row) => n + 2 + Number(row[2]) + Number(row[2] && row[8] !== 0n) +
-    row.slice(11, 27).filter(Boolean).length, 11);
+    row.slice(11, 27).filter(Boolean).length, 9);
   if (slots > MAX_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX) {
     throw Error(`EEZ table needs ${slots} public writes, exceeding the AVM limit of ${MAX_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX}`);
   }
