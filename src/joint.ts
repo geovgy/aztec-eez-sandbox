@@ -15,7 +15,7 @@ import { withEthereumReplay } from './discovery.ts';
 import { ethereum, nativeABI } from './ethereum.ts';
 import { deliveryGas, type DeliveryGas } from './gas.ts';
 import {
-  ETHEREUM, jointCommitment, jointConfig, jointTree, project, validateJoint, type Crossing, type Endpoint, type JointPlan,
+  ETHEREUM, jointCommitment, jointConfig, jointPublisher, jointTree, project, validateJoint, type Crossing, type Endpoint, type JointPlan,
 } from './joint-tree.ts';
 import { abortJoint, recoverJoint } from './joint-publisher.ts';
 import { aztecTree } from './replies.ts';
@@ -59,6 +59,7 @@ function adapter(az: AztecSession, chain: number, plan: JointPlan) {
 
 export async function prepareJoint(sessions: Sessions, request: JointRequest): Promise<JointPlan> {
   const { ids, registry } = jointConfig();
+  const publisher = await jointPublisher();
   const rpc = ethereum();
   const routes = ids.map(id => onRollup(id, () => ({ id, ...read('deployment') })));
   const roots = await Promise.all(routes.map(async route => {
@@ -125,7 +126,7 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
     }
   }
 
-  await withEthereumReplay(undefined, undefined, async inspect => {
+  await withEthereumReplay(undefined, publisher.address, async inspect => {
     inspectors.set(ETHEREUM, inspect);
     await visit(origin, 0);
   }, routes);

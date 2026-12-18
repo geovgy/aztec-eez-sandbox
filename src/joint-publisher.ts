@@ -9,7 +9,7 @@ import { proveBatch, type ProofSystem, type Selection } from './batch.ts';
 import { checkpointEvidence, epochSystem } from './epoch-verifier.ts';
 import { ethereum, ethereumAccounts, evmWallet } from './ethereum.ts';
 import { verifyEthereumTrace } from './evm-trace.ts';
-import { jointCommitment, jointConfig, jointPlan, jointTree, validateJoint, ETHEREUM, type JointPlan } from './joint-tree.ts';
+import { jointCommitment, jointConfig, jointPlan, jointPublisher, jointTree, validateJoint, ETHEREUM, type JointPlan } from './joint-tree.ts';
 import type { JointResult } from './joint.ts';
 import { PublicationUncertain } from './candidate-block.ts';
 import { candidateBlock, verifyEpochInclusion, withL1Lock } from './l1-bundle.ts';
@@ -125,7 +125,7 @@ async function rendezvous(id: Hex, tx: Staged) {
 }
 
 async function publish(plan: JointPlan, txs: [Staged, Staged]): Promise<JointResult> {
-  const { joint, registry, publisher, ids } = jointConfig();
+  const { joint, registry, ids } = jointConfig();
   const { id, origin } = plan;
   await validateJoint(plan);
   const rpc = ethereum();
@@ -150,7 +150,7 @@ async function publish(plan: JointPlan, txs: [Staged, Staged]): Promise<JointRes
   const { batch, shared: publicInput } = await proveBatch({ registry, sender: joint, callData, entries: [entry],
     pins: updates.map(u => ({ rollupId: u.rollupId, root: u.currentRoot })), selections: ids.map((id, i) => localSelection(id, anchors[i])) });
   const data = encodeFunctionData({ abi: abis.JointSettlement, functionName: 'settle', args: [id, anchors, commitment, batch] });
-  const account = ethereumAccounts()[publisher];
+  const account = await jointPublisher();
   const posting = await account.signTransaction(await evmWallet().prepareTransactionRequest({
     account, type: 'eip1559', to: joint, data, gas: 16_777_216n,
   }));

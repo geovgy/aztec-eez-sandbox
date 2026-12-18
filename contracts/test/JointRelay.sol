@@ -32,7 +32,7 @@ contract JointRelay {
     uint256 public calls;
     uint256 public bias;
     JointHelper public immutable helper;
-    enum Path { Direct, ViaHelper, RevertHelper }
+    enum Path { Direct, ViaHelper, RevertHelper, OriginQuote }
     Path public path;
 
     constructor(address caller, IRemoteCounter peer) {
@@ -59,6 +59,8 @@ contract JointRelay {
             try helper.forward(amount, true) returns (uint256) { revert("expected helper rollback"); }
             catch { return 0; }
         }
+        // Sample the origin as data only. Authorization uses the proxy above.
+        if (path == Path.OriginQuote) return target.bump(amount) + uint64(uint160(tx.origin));
         return target.bump(amount) + bias;
     }
 }

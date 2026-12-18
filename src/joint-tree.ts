@@ -1,6 +1,6 @@
 import { abis } from '../out/demo-abis.ts';
 import { virtualAddress, callFields, pack, noirAddress } from './custom-codec.ts';
-import { ethereum } from './ethereum.ts';
+import { ethereum, ethereumAccounts } from './ethereum.ts';
 import { MAX_CROSSINGS } from './call-tree.ts';
 import { sameGas } from './gas.ts';
 import { encodeAbiParameters, getAddress, zeroAddress, keccak256, padHex, parseAbiParameters, type Address, type Hex } from 'viem';
@@ -31,6 +31,15 @@ export type JointPlan = {
 export type JointConfig = { joint: Address; registry: Address; publisher: number; ids: [number, number]; epochSystems: Record<number, Address> };
 export function jointConfig(): JointConfig {
   return shared(() => read('joint'));
+}
+// An Aztec-origin tree executes its Ethereum legs in the joint posting
+// transaction. The proxy still supplies msg.sender at each destination.
+export async function jointPublisher() {
+  const { joint, publisher } = jointConfig();
+  const account = Number.isSafeInteger(publisher) && ethereumAccounts()[publisher];
+  const expected = await ethereum().readContract({ address: joint, abi: abis.JointSettlement, functionName: 'publisher' });
+  if (!account || account.address !== getAddress(expected)) throw Error('Joint publisher does not match settlement');
+  return account;
 }
 export function jointPlan(id: Hex): JointPlan {
   return shared(() => read('joint-plan-' + id));

@@ -402,6 +402,8 @@ Use the TypeScript [joint composer](src/joint.ts) for a tree involving both roll
 
 Joint requests start on either Aztec rollup. They support direct Aztec calls and calls through Ethereum. The source adapter identifies a direct peer by its canonical Ethereum EEZ proxy, bound to the rollup and native address. The direct path makes no Ethereum application call. A joint tree currently requires successful deliveries. A remote failure or speculative retry rejects the whole request. Single-rollup composition supports caught reverts and nested rollback groups.
 
+Ethereum contracts called from an Aztec-origin joint request see the joint publisher as `tx.origin` and the calling proxy as `msg.sender`. Discovery and publication both check the configured publisher against the settlement contract.
+
 Both publishers stage signed blob transactions. Anvil includes the two checkpoint proposals followed by one EEZ batch that consumes both roots. The coordinator checks the order, proofs, parent archives, call evidence and resulting roots. A failed check restores the candidate block and discards the provisional checkpoints. See [publication and recovery](docs/proof-backed-settlement.md#publication-and-recovery).
 
 ## EEZ batches

@@ -14,7 +14,7 @@ import { abis } from '../../out/demo-abis.ts';
 import { checkpointWait } from '../../src/aztec.ts';
 import { noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
 import { registerProxy } from '../../src/custom.ts';
-import { ethereum, evmWallet, nativeABI } from '../../src/ethereum.ts';
+import { ethereum, ethereumAccounts, evmWallet, nativeABI } from '../../src/ethereum.ts';
 import { composeJoint, prepareJoint, publishJoint, registerRollupProxy, withRollups } from '../../src/joint.ts';
 import { jointConfig, jointCommitment } from '../../src/joint-tree.ts';
 import { newId } from '../../src/operations.ts';
@@ -139,24 +139,25 @@ await withRollups(async sessions => {
     id: newId(), origin, to: apps[origin === a ? 0 : 1].noirApp, gas: { ethereum: 600_000 },
     data: await noirCalldata('forward((Field),u128)', [viaProxy, String(amount)]),
   });
-  async function success(proxy: Hex, amount: number, origin = a) {
+  async function success(proxy: Hex, amount: number, origin = a, extra = 0n) {
     const before = await readState();
     const req = await request(proxy, amount, origin);
     const result = await composeJoint(sessions, req);
     assert.equal(result.status, 'settled', JSON.stringify(result));
     const i = origin === a ? 0 : 1;
     const total = before.values[1 - i].total + BigInt(amount);
-    assert.deepEqual(result.results.map(BigInt), proxy === via ? [total, total] : [total]);
+    assert.deepEqual(result.results.map(BigInt), proxy === via ? [total + extra, total] : [total]);
     const after = await readState();
     assert.equal(after.calls, before.calls + BigInt(proxy === via));
     assert.equal(after.values[1 - i].total, total);
-    assert.equal(after.values[i].received, total);
+    assert.equal(after.values[i].received, total + extra);
     assert.equal(after.values[i].total, before.values[i].total);
     for (const k of [0, 1]) {
       assert.equal(after.values[k].number, before.values[k].number + 1n);
       assert.notEqual(after.values[k].root, before.values[k].root);
     }
     const post = await rpc.getTransaction({ hash: result.posting });
+    assert.equal(post.from.toLowerCase(), ethereumAccounts()[jointConfig().publisher].address.toLowerCase());
     const decoded = decodeFunctionData({ abi: abis.JointSettlement, data: post.input });
     assert.equal(decoded.functionName, 'settle');
     const batch = decoded.args[3];
@@ -210,6 +211,25 @@ await withRollups(async sessions => {
     const { direct, reverse } = aliases;
     const setPath = (path: number) => wallet.writeContract({ ...relayInfo, functionName: 'setPath', args: [path] }).then(mined);
     const helperCalls = () => rpc.readContract({ address: helper, abi: abis.JointHelper, functionName: 'calls' });
+    await setPath(3);
+    try {
+      const publisher = ethereumAccounts()[jointConfig().publisher].address;
+      const extra = BigInt.asUintN(64, BigInt(publisher));
+      assert.notEqual(extra, BigInt.asUintN(64, BigInt(wallet.account.address)));
+      const configured = jointConfig();
+      try {
+        save('joint', { ...configured, publisher: 0 });
+        await assert.rejects(prepareJoint(sessions, await request(via, 4)), /Joint publisher does not match settlement/);
+      } finally {
+        save('joint', configured);
+      }
+      const quoted = await prepareJoint(sessions, await request(via, 4));
+      assert.equal(BigInt(quoted.calls[0].result!) - BigInt(quoted.calls[1].result!), extra);
+      await success(via, 4, a, extra);
+      console.log('PASS tx.origin-dependent quote matches the mined joint publisher', publisher);
+    } finally {
+      await setPath(0);
+    }
     await setPath(1);
     try {
       const prior = await helperCalls();
