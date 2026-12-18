@@ -17,17 +17,15 @@ pub contract TokenSwap {
         token_for_asset: Map<Field, PublicMutable<AztecAddress, Context>, Context>,
         asset_for_token: Map<AztecAddress, PublicMutable<Field, Context>, Context>,
         vault_proxy: PublicImmutable<AztecAddress, Context>,
-        alice: PublicImmutable<AztecAddress, Context>,
         burn_nonce: Map<AztecAddress, PublicMutable<Field, Context>, Context>,
     }
 
     #[external("public")]
     #[initializer]
-    fn constructor(vault_proxy: AztecAddress, alice: AztecAddress, inbound: AztecAddress, vault: Field) {
+    fn constructor(vault_proxy: AztecAddress, inbound: AztecAddress, vault: Field) {
         self.storage.inbound.initialize(inbound);
         self.storage.vault.initialize(vault);
         self.storage.vault_proxy.initialize(vault_proxy);
-        self.storage.alice.initialize(alice);
     }
 
     #[external("public")]
@@ -139,14 +137,13 @@ pub contract TokenSwap {
 
     #[external("public")]
     fn swap(input: Field, output: Field, amount_in: u128, minimum_out: u128) {
-        let alice = self.storage.alice.read();
-        assert(self.msg_sender() == alice, "Alice only");
+        let owner = self.msg_sender();
         assert((input != output) & (amount_in > 0), "invalid swap");
         let sold = Token::at(self.internal.asset_token(input));
         let bought = Token::at(self.internal.asset_token(output));
         // The one-use burn approval and nonce advance both roll back if the swap fails.
-        let nonce = self.internal.consume_nonce(self.msg_sender());
-        self.call(sold.burn_public(alice, amount_in, nonce));
+        let nonce = self.internal.consume_nonce(owner);
+        self.call(sold.burn_public(owner, amount_in, nonce));
 
         let mut args = [0; 17];
         args[0] = 128;
@@ -161,6 +158,6 @@ pub contract TokenSwap {
         let amount_out = result[2] as u128;
         assert((result[0] == 32) & (result[1] == 0) & (result[2] == amount_out as Field), "invalid L1 result");
         assert((amount_out > 0) & (amount_out >= minimum_out), "minimum output");
-        self.call(bought.mint_to_public(alice, amount_out));
+        self.call(bought.mint_to_public(owner, amount_out));
     }
 }

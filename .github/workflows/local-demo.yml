@@ -73,6 +73,11 @@ jobs:
           ./eez compose --chain aztec --id "$swap_id" "$swap_app" 'swap(Field,Field,u128,u128)' \
             "$(jq -er .ercA "$swap_deployment")" "$(jq -er .ercB "$swap_deployment")" 30 48 |
             jq -e --arg id "$swap_id" '.id == $id and .status == "settled"'
+          bob_req="$active/swap-request-bob.json"
+          ./eez compose --chain aztec --sender "$(jq -er .sender "$bob_req")" --id "$(jq -er .id "$bob_req")" \
+            "$swap_app" 'swap(Field,Field,u128,u128)' \
+            "$(jq -er .ercB "$swap_deployment")" "$(jq -er .ercC "$swap_deployment")" 4 8 |
+            jq -e --arg id "$(jq -er .id "$bob_req")" '.id == $id and .status == "settled"'
           make eez-register REQUEST="$active/example-pair.json"
           for request in to-aztec to-ethereum read-aztec read-ethereum batch-to-aztec batch-to-ethereum; do
             ./eez call "$active/example-$request.json"

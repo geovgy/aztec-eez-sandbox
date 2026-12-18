@@ -59,7 +59,7 @@ try {
   )));
   const target = await registerEthereumProxy(az, vault.address);
   const { contract: app } = await Contract.deploy(wallet, appArtifact, [
-    target.proxy, alice, read('custom').router, BigInt(vault.address),
+    target.proxy, read('custom').router, BigInt(vault.address),
   ]).send(adminTx);
   const remote = await registerProxy(az, app.address.toString());
   await mined(await vault.write.bindProxy([remote.proxy]));
@@ -415,7 +415,9 @@ try {
   console.log('PASS added a third backing asset and a second pool with atomic, one-to-one registration');
 
   const startB = supply - 2n;
-  async function checkBC(b: bigint, c: bigint, soldC: bigint) {
+  async function checkBC(b: bigint, c: bigint, soldC: bigint, {
+    traderSoldB = 0n, bobSoldB = 0n, bobC = 0n,
+  } = {}) {
     const check = async (asset: typeof ercA, token: TokenContract, balance: bigint, expected: bigint, reserves: bigint, surplus: bigint) => {
       assert.equal((await token.methods.balance_of_public(alice).simulate({ from: alice })).result, balance);
       assert.equal((await token.methods.total_supply().simulate({ from: alice })).result, expected);
@@ -424,10 +426,12 @@ try {
       assert.equal(await asset.read.balanceOf([bc.address]), reserves);
       assert.equal(await asset.read.allowance([vault.address, bc.address]), 0n);
     };
-    await check(ercB, tokenB, b, startB + b, 100n - b, 2n);
-    await check(ercC, tokenC, c, c, 300n + soldC - c, 0n);
+    await check(ercB, tokenB, b, startB + b - bobSoldB, 100n - b + bobSoldB + traderSoldB, 2n);
+    await check(ercC, tokenC, c, c + bobC, 300n + soldC - c - bobC, 0n);
     assert.equal(await ercC.read.balanceOf([trader]), 200n - soldC);
-    assert.equal(await bobBalance(), credited - redeemed - 1n);
+    assert.equal(await ercB.read.balanceOf([trader]), 59n - traderSoldB);
+    assert.equal(await bobBalance(), credited - redeemed - 1n - bobSoldB);
+    assert.equal((await tokenC.methods.balance_of_public(bob).simulate({ from: bob })).result, bobC);
     assert.deepEqual(await balances(tokenA, ercA), swapped.a);
     assert.equal(await ercB.read.balanceOf([pool.address]), swapped.b.reserve);
   }
@@ -462,29 +466,90 @@ try {
   await checkBC(9n, 0n, 30n);
   console.log('PASS Ethereum C to B swap rolls back a failed credit, then mints exactly once on Aztec');
 
-  async function fromL2(input: typeof ercA, token: TokenContract, output: typeof ercA, amount: bigint, expected: bigint) {
-    const nonce = await nextNonce();
-    assert.equal(await bc.read.quote([input.address, amount]), expected);
-    await (await SetPublicAuthwitContractInteraction.create(wallet, alice, {
-      caller: app.address, action: token.methods.burn_public(alice, amount, nonce),
+  async function approveSwap(owner: typeof alice, token: TokenContract, amount: bigint) {
+    const nonce = await nextNonce(owner);
+    await (await SetPublicAuthwitContractInteraction.create(wallet, owner, {
+      caller: app.address, action: token.methods.burn_public(owner, amount, nonce),
     }, true)).send({ wait: checkpointWait });
+    assert.equal(await authorized(owner, token, amount, nonce), true);
+  }
+  async function fromL2(owner: typeof alice, input: typeof ercA, token: TokenContract, output: typeof ercA,
+    amount: bigint, expected: bigint) {
+    const nonce = await nextNonce(owner);
+    assert.equal(await bc.read.quote([input.address, amount]), expected);
     const data = await swapData(input.address, output.address, amount, expected);
-    const receipt = await composeAztec(az, remote.noirApp, data);
+    const sender = owner.toString();
+    const receipt = await composeAztec(az, remote.noirApp, data, undefined, sender);
+    assert.equal(read('intent-' + receipt.id).directAztecSender, sender);
     assert.equal(receipt.status, 'settled');
     assert.deepEqual(receipt.results.map(BigInt), [expected]);
     checkSwap((await mined(receipt.ethereumTx)).logs, input.address, output.address, amount, expected);
     const calls = read('intent-' + receipt.id).tree;
     assert.deepEqual(calls.map((c: { parent: number; isStatic: boolean }) => [c.parent, c.isStatic]),
       [[0, false], [1, true], [1, true]]);
-    assert.equal(await nextNonce(), nonce + 1n);
-    assert.equal(await authorized(alice, token, amount, nonce), false);
-    assert.deepEqual(await composeAztec(az, remote.noirApp, data, receipt.id), receipt);
+    assert.equal(await nextNonce(owner), nonce + 1n);
+    assert.equal(await authorized(owner, token, amount, nonce), false);
+    assert.deepEqual(await composeAztec(az, remote.noirApp, data, receipt.id, sender), receipt);
+    return { id: receipt.id, sender, to: remote.noirApp, data };
   }
-  await fromL2(ercB, tokenB, ercC, 9n, 29n);
+  await approveSwap(alice, tokenB, 9n);
+  await fromL2(alice, ercB, tokenB, ercC, 9n, 29n);
   await checkBC(0n, 29n, 30n);
-  await fromL2(ercC, tokenC, ercB, 15n, 4n);
+  await approveSwap(alice, tokenC, 15n);
+  await fromL2(alice, ercC, tokenC, ercB, 15n, 4n);
   await checkBC(4n, 14n, 30n);
   console.log('PASS both directions on the new pool reconcile nested supply reads and preserve the first pool');
+
+  // The two wallets now have the same next nonce. Give both accounts a
+  // pending approval for 4 B and exercise them in the opposite order.
+  const common = await nextNonce();
+  assert.equal(await nextNonce(bob), common);
+  const sell = 4n;
+  const quoteBC = () => bc.read.quote([ercB.address, sell]);
+  assert.equal(await quoteBC(), 12n);
+  const offer = await swapData(ercB.address, ercC.address, sell, 12n);
+  await approveSwap(alice, tokenB, sell);
+  await assert.rejects(composeAztec(az, remote.noirApp, offer, undefined, bob.toString()), /\bunauthorized\b/i);
+  assert.equal(await authorized(alice, tokenB, sell, common), true);
+  assert.equal(await authorized(bob, tokenB, sell, common), false);
+  assert.equal(await nextNonce(bob), common);
+  await checkBC(4n, 14n, 30n);
+  await approveSwap(bob, tokenB, sell);
+  await mined(await ercB.write.approve([bc.address, 24n]));
+  const bobCheckpoint = await az.node.getCheckpointNumber();
+  const rejected = await composeAztec({
+    ...az,
+    async signAndSubmit(id, submit, feePayer) {
+      assert.equal(read('intent-' + id).directAztecSender, bob.toString());
+      await mined(await bc.write.swap([ercB.address, 24n, 63n]));
+      assert.equal(await quoteBC(), 8n);
+      return az.signAndSubmit(id, submit, feePayer);
+    },
+  }, remote.noirApp, offer, undefined, bob.toString());
+  assert.equal(rejected.status, 'reverted');
+  assert.ok(has('attempt-' + rejected.id));
+  assert.equal(await az.node.getCheckpointNumber(), bobCheckpoint);
+  for (const owner of [alice, bob]) {
+    assert.equal(await nextNonce(owner), common);
+    assert.equal(await authorized(owner, tokenB, sell, common), true);
+  }
+  // The independent trader sold 24 B for 63 C. The earlier 30 C sale
+  // leaves the trader with a net gain of 33 C.
+  const afterTrade = { traderSoldB: 24n, bobSoldB: 0n, bobC: 0n };
+  await checkBC(4n, 14n, -33n, afterTrade);
+  console.log('PASS an unauthorized swap and a stale Bob quote preserve both owners’ approvals');
+
+  const bobsSwap = await fromL2(bob, ercB, tokenB, ercC, sell, 8n);
+  const afterBob = { ...afterTrade, bobSoldB: sell, bobC: 8n };
+  assert.equal(await nextNonce(), common);
+  assert.equal(await authorized(alice, tokenB, sell, common), true);
+  await assert.rejects(composeAztec(az, remote.noirApp, bobsSwap.data, bobsSwap.id, alice.toString()), /Operation ID conflict/);
+  await assert.rejects(composeAztec(az, remote.noirApp, bobsSwap.data, undefined, bob.toString()), /\bunauthorized\b/i);
+  await checkBC(4n, 14n, -33n, afterBob);
+  await fromL2(alice, ercB, tokenB, ercC, sell, 7n);
+  assert.equal(await nextNonce(bob), common + 1n);
+  await checkBC(0n, 21n, -33n, afterBob);
+  console.log('PASS Bob and Alice independently swapped 4 B for 8 C and 7 C with matching nonces');
 
   const deploymentFile = 'swap-deployment-' + swapId;
   save(deploymentFile, {
@@ -493,6 +558,7 @@ try {
     tokenA: tokenA.address.toString(), tokenB: tokenB.address.toString(), alice: alice.toString(),
   });
   save('swap-request', swapRequest);
+  save('swap-request-bob', bobsSwap);
   console.log('Retrieve the settled swap receipt with');
   console.log(`./eez compose --chain aztec --id ${swapId} ${remote.noirApp} 'swap(Field,Field,u128,u128)' ${ercA.address} ${ercB.address} ${amount} ${freshQuote}`);
 } finally {

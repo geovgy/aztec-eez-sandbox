@@ -129,7 +129,7 @@ The driver starts by registering A and B, funding the A/B pool and depositing 10
 
 The burn, L1 swap, and public mint settle together. Unshielding and shielding are separate Aztec wallet transactions. The swap amounts and ERC-20 transfers are public. This example uses the demo’s local attester and development proving settings. [Example driver](examples/swap/demo.ts) · [Noir swap app](examples/swap/noir/src/main.nr) · [Anvil vault and pool](contracts/examples/SwapVault.sol)
 
-Bob can also deposit and redeem the same asset while Alice’s approval is pending. The driver checks that Bob’s 3 A round trip consumes only his own burn authorization. Each owner has a separate nonce.
+Any Aztec caller can trade a supported pair. The swap app burns the caller’s input tokens and mints the output to that same account. Each owner has a separate nonce. Bob can deposit and redeem 3 A while Alice’s 30 A approval remains pending.
 
 After the swap, an Ethereum trader approves 19 B for the vault and deposits them for Bob on Aztec. Revoking the allowance before settlement rejects the deposit. On retry the caller catches a forced rollback around a transfer, mint and nested backing read. Only one transfer and mint survive.
 
@@ -139,10 +139,13 @@ Next the trader sends 1 B directly to the vault and Bob voluntarily burns 1 B on
 
 With A and B still in circulation, the deployer registers C and creates a B/C pool on the same vault. The driver checks that invalid registrations, duplicate pairs and a failed remote credit leave balances intact. An Ethereum trader calls `swapAndDeposit` to sell 30 C and credit Alice with 9 B. Alice swaps those 9 B for 29 C and sells 15 C back for 4 B. Each Aztec-origin swap reads the two live token supplies through nested calls before minting. The checks cover the pool reserves, surplus collateral, token approvals, balances and replay of each operation.
 
-The demo prints a command with the actual operation ID, app and ERC-20 addresses. Run it to retrieve the original receipt without spending again.
+Finally Alice and Bob both authorize a swap of 4 B with the same nonce. The driver checks that Bob cannot use Alice’s approval. An independent trade makes Bob’s quote stale before publication. He retries with his own approval, receives 8 C, and Alice then receives 7 C using hers. Replaying either swap with the original ID and sender leaves both wallets unchanged.
+
+The demo prints a command with the actual operation ID, app and ERC-20 addresses. Run it to retrieve the original receipt without spending again. Use `--sender` for an account other than the default wallet.
 
 ```sh
 ./eez compose --chain aztec --id "$swapId" "$noirApp" 'swap(Field,Field,u128,u128)' "$ercA" "$ercB" 30 48
+./eez compose --chain aztec --sender "$bob" --id "$bobsSwapId" "$noirApp" 'swap(Field,Field,u128,u128)' "$ercB" "$ercC" 4 8
 ```
 
 ## Test your own contracts
