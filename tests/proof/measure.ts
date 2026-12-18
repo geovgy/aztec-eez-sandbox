@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import type { Hex } from 'viem';
 import { SLOT_MS, type ProofClock } from '../../src/proof-timing.ts';
-import { read } from '../../src/state.ts';
+import { readdirSync } from 'node:fs';
+import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
+import { ethereum } from '../../src/ethereum.ts';
+import { has, read, stateDir } from '../../src/state.ts';
 
 export function verifyTiming(block: { hash: Hex; parentHash: Hex; number: bigint; transactions: readonly Hex[] },
   clocks: ProofClock[]) {
@@ -28,4 +31,19 @@ export function verifyTiming(block: { hash: Hex; parentHash: Hex; number: bigint
   }
   console.log('PASS', time.mode, 'block', time.block, 'preparation', time.preparationMs, 'ms, inclusion',
     time.inclusionMs, 'ms, total', time.totalMs, 'ms, end to end under 72s', time.withinSlot);
+}
+
+export async function checkRejectedDeployment(reason: string) {
+  const { native } = read('network');
+  const records = readdirSync(stateDir()).filter(name => /^rejected-0x[0-9a-f]{64}\.json$/.test(name));
+  assert.equal(records.length, 1);
+  assert.deepEqual(read(records[0].slice(0, -5)), { checkpoint: 1, reason });
+  assert.equal(has('deployment'), false);
+  assert.ok(!readdirSync(stateDir()).some(name => name.startsWith('proof-') || name.startsWith('publication-')));
+  const rpc = ethereum();
+  for (const functionName of ['getPendingCheckpointNumber', 'getProvenCheckpointNumber'] as const) {
+    assert.equal(await rpc.readContract({ address: native, abi: RollupAbi, functionName }), 0n);
+  }
+  assert.equal((await rpc.getLogs({ address: native, event: RollupAbi.find(e =>
+    e.type === 'event' && e.name === 'CheckpointProposed')!, fromBlock: 0n })).length, 0);
 }

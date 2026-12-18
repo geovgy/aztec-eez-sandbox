@@ -19,10 +19,11 @@ import type { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
 import type { MerkleTreeWriteOperations, ServerCircuitProver } from '@aztec-labs/stdlib/interfaces/server';
 import { CheckpointConstantData } from '@aztec-labs/stdlib/rollup';
 import type { ProcessedTx, Tx } from '@aztec-labs/stdlib/tx';
+import { connectProver } from './prover-broker.ts';
 import { epochEvidence, verifyEpoch } from './epoch-verifier.ts';
 import { deployer, ethereum } from './ethereum.ts';
 import type { Hex } from 'viem';
-import { nativeConfig, proofMode, proofWindow, proofWorkerLock, proverId } from './proof-config.ts';
+import { nativeConfig, proofBrokers, proofMode, proofWindow, proofWorkerLock, proverId } from './proof-config.ts';
 import { read, save } from './state.ts';
 
 export type ProofContext = {
@@ -73,14 +74,19 @@ async function buildEpoch(checkpoint: Checkpoint, source: L2BlockSource, epoch: 
     const value = Reflect.get(target, key);
     return typeof value === 'function' ? value.bind(target) : value;
   } });
+  let broker: ReturnType<typeof connectProver> | undefined;
   let sub: CheckpointSubTreeOrchestrator | undefined;
   let top: TopTreeOrchestrator | undefined;
   try {
     remaining();
-    circuitProver ??= mode === 'native'
+    const network = read('network');
+    const url = proofBrokers(mode, network.count)[network.slot];
+    if (network.proofBrokers?.[network.slot] !== url) throw Error('Changed Aztec prover broker');
+    if (url) broker = connectProver(url, signal);
+    const worker = broker?.prover ?? (circuitProver ??= mode === 'native'
       ? await BBNativeRollupProver.new({ ...getProverEnvVars(), ...nativeConfig() })
-      : new TestCircuitProver();
-    const prover = serial ? serialProofJobs(circuitProver) : circuitProver;
+      : new TestCircuitProver());
+    const prover = serial ? serialProofJobs(worker) : worker;
     remaining();
     sub = await CheckpointSubTreeOrchestrator.start(provider, prover, proverId, cache, epoch, true, queue,
       constants, streamingBundle, previousInboxRollingHash, 1, previousBlockHeader);
@@ -131,6 +137,6 @@ async function buildEpoch(checkpoint: Checkpoint, source: L2BlockSource, epoch: 
     top?.cancel({ abortJobs: true });
     sub?.cancel();
     cache.stop();
-    await queue.cancel();
+    await Promise.all([queue.cancel(), broker?.stop()]);
   }
 }

@@ -50,6 +50,10 @@ node --input-type=module -e '
   import { read } from "./src/state.ts";
   import { CUSTOM_PROTOCOL_VERSION } from "./src/limits.ts";
   const n = read("network");
+  const configured = process.env.EEZ_PROVER_BROKERS?.split(",") ?? [];
+  if (JSON.stringify(configured) !== JSON.stringify(n.proofBrokers ?? [])) {
+    throw Error("Prover brokers changed. Run make network-down before restarting.");
+  }
   if (n.customProtocolVersion !== CUSTOM_PROTOCOL_VERSION || n.proofMode !== (process.env.EEZ_PROOF_MODE ?? "mock")) {
     throw Error("Incompatible active network or proof mode. Run make network-down before restarting.");
   }

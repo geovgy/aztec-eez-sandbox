@@ -14,7 +14,7 @@ import { ethereumAccounts } from './ethereum.ts';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import { createPublicClient, http, keccak256 } from 'viem';
 import { epochDomain, honkCodeHash } from './epoch-verifier.ts';
-import { nativeConfig, proofMode, proofWindow } from './proof-config.ts';
+import { nativeConfig, proofBrokers, proofMode, proofWindow } from './proof-config.ts';
 import { CUSTOM_PROTOCOL_VERSION } from './limits.ts';
 import { group, nodePath, save } from './state.ts';
 
@@ -33,6 +33,7 @@ const accounts = await getInitialTestAccountsData();
 const fundedAddresses = accounts.map(a => a.address);
 const mode = proofMode();
 const windowMs = proofWindow();
+const brokers = proofBrokers(mode, count);
 const config = {
   realProofs: mode === 'native', automineEnableProveEpoch: false, minTxsPerBlock: 1, maxTxsPerBlock: 1,
   ...(mode === 'native' ? nativeConfig() : {}),
@@ -103,7 +104,7 @@ try {
     highGas: process.env.EEZ_HIGH_GAS === '1',
     sameBlockMockProof: mode !== 'native',
     serialProver: mode !== 'mock' && process.env.EEZ_SERIAL_PROVER === '1',
-    proofMode: mode, proofWindowMs: windowMs, native, epochVerifier, domain: epochDomain(BigInt(info.l1ChainId), BigInt(info.rollupVersion)),
+    proofBrokers: brokers, proofMode: mode, proofWindowMs: windowMs, native, epochVerifier, domain: epochDomain(BigInt(info.l1ChainId), BigInt(info.rollupVersion)),
     peer: !!sharedL1, count, slot,
     l1: net.l1RpcUrl,
     l2: 'http://127.0.0.1:' + server.port,

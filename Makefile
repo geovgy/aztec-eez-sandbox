@@ -39,6 +39,8 @@ help:
 	  'make test-proof' 'Verify an Aztec release proof and EEZ attestation on Anvil' \
 	  'make test-circuits' 'Exercise live circuit inputs and the publication deadline' \
 	  'make test-native-workers' 'Interrupt and restart the native Aztec prover' \
+	  'make test-prover-broker' 'Reject stale results and settle a fresh checkpoint through the Aztec v6 broker' \
+	  'make prover-broker' 'Run a dedicated Aztec v6 proving broker on loopback' \
 	  'make test-native-timing' 'Measure fresh native proof preparation and builder inclusion for one EEZ call' \
 	  'make test-native' 'Generate and verify fresh proofs on a private Linux network' \
 	  'make test-native-joint' 'Settle one nested call using fresh proofs from two rollups' \
@@ -176,6 +178,26 @@ test-proof: build
 test-circuits: build
 	mkdir -p .state
 	bash scripts/test-circuits.sh
+
+.PHONY: prover-broker test-prover-broker
+test-prover-broker: build
+	node tests/proof/broker.ts
+	@set -eu; mkdir -p .state; EEZ_RUN_DIR=$$(mktemp -d "$(CURDIR)/.state/broker-test-XXXXXX"); \
+	  export EEZ_RUN_DIR EEZ_ROLLUPS=1 EEZ_PROOF_WINDOW_MS=72000; \
+	  if [[ $${EEZ_PROOF_MODE:-mock} != native ]]; then export EEZ_PROOF_MODE=simulate; fi; \
+	  trap 'bash scripts/network.sh down' EXIT; \
+	  node tests/proof/broker-settlement.ts
+
+prover-broker: export EEZ_PROOF_MODE ?= native
+prover-broker: build
+	@set -eu; \
+	  if [[ $$EEZ_PROOF_MODE == native ]]; then \
+	    bash scripts/prover-tools.sh; \
+	    export BB_BINARY_PATH="$${BB_BINARY_PATH:-$(CURDIR)/.state/prover-bin/bb-avm}" \
+	      NOIR_EXECUTE_BINARY_PATH="$${NOIR_EXECUTE_BINARY_PATH:-$(CURDIR)/.state/prover-bin/noir-execute}"; \
+	  fi; \
+	  mkdir -p .state; EEZ_STATE=$$(mktemp -d "$(CURDIR)/.state/broker-XXXXXX"); export EEZ_STATE; \
+	  exec node --import ./src/node-hooks.ts src/serve-prover.ts
 
 test-native-workers: build
 	@set -eu; \

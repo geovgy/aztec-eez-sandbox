@@ -8,7 +8,9 @@ The sandbox uses the Aztec v6.0.0 automine sequencer and a private Anvil builder
 | `make test-proof` | A checksummed v6 [epoch proof](https://github.com/aztec-labs-eng/aztec-node/blob/d2e67c1d938f06a6476dd7d4bd01e73771923dd1/yarn-project/end-to-end/src/fixtures/dumps/epoch_proof_result.json) and an independent EEZ signature | The deployed v6 Honk verifier and EEZ in one posting |
 | `make test-circuits` | Checkpoints built from fresh wallet transactions, including a deliberately missed deadline | The v6 rollup circuit simulator, then the native development verifier and EEZ |
 | `make test-multi-sim` | Two serial circuit simulations, including a deadline after one signed proposal | Both sequencers, the shared worker lock and the joint publication guard |
-| `make test-native-workers` | An interrupted bb process, a queued job and a fresh inbox proof | Process exit checks and the v6 native verifier |
+| `make test-prover-broker` | Interrupted and retried jobs, a mismatched root result and a successful new checkpoint | The v6 broker, three agents with simulated circuits, a separate sequencer and Anvil |
+| `EEZ_PROOF_MODE=native make test-prover-broker` | A native sequencer receives simulated circuit outputs for its actual candidate | The native proof preflight rejects deployment with no proposal, proof or tip advance |
+| `make test-native-workers` | Interrupted bb processes and fresh inbox proofs, directly and through a broker | Process exit checks and the v6 native verifier |
 | `make test-native-timing` | Fresh deployment and one Ethereum → Aztec request | The native verifier, EEZ and the builder's timing record for each block |
 | `make test-native` | Fresh wallet, AVM, recursive rollup and epoch proofs | The real verifier in the native propose, prove and settle transaction |
 | `make test-native-joint` | Two fresh checkpoints and one joint EEZ entry through Ethereum | Each native verifier, two EEZ epoch adapters and two local attesters on the shared L1 |
@@ -36,7 +38,7 @@ For each accepted non-mock proof block, the builder writes `active/publication-<
 
 Run `make test-native-timing` on the target prover host with the default budget to test the single-slot requirement. It reports the run directory. A slow host can hit the cutoff during the deployment checkpoint, before any application request is sent. Use a longer private budget to measure the full interval in that case.
 
-For a clean Linux runner, choose **Local composer** in GitHub Actions and start a manual run. Select `strict` under `native_timing` for the 72-second check, or `measure` for a 20-minute preparation and publication budget per checkpoint. A measured run reports `withinSlot` for each accepted block. The standard runner can still run out of time or memory. The default `off` runs the ordinary test suites.
+For a clean Linux runner, choose **Local composer** in GitHub Actions and start a manual run. Select `strict` under `native_timing` for the 72-second check, or `measure` for a 20-minute preparation and publication budget per checkpoint. A measured run reports `withinSlot` for each accepted block. Choose an x64 or Arm64 Linux runner. The small-host option selects the legacy MSM implementation in bb. Clearing it uses the native binary's default. The standard runner can still run out of time or memory. The default `off` runs the ordinary test suites.
 
 The opt-in native setup downloads the Linux x64 or arm64 [AVM prover and Noir executor](../scripts/prover-tools.sh) with pinned SHA-256 checks. To reuse installed tools, set `BB_BINARY_PATH` to an AVM-enabled v6.0.0 binary and `NOIR_EXECUTE_BINARY_PATH` to noir-execute 1.0.0-rc.3. The ordinary wallet build of bb lacks AVM proving. Allow disk for the proving data and CRS. See [Aztec’s prover hardware guidance](https://docs.aztec.network/operate/operators/concepts/hardware).
 
@@ -62,6 +64,34 @@ The [single-rollup test](../tests/proof/publication.ts) checks a stale L1 parent
 
 The [joint deadline test](../tests/multi/deadline.ts) delays the second wallet send until the first sequencer has simulated its proof and signed its proposal. It waits until the peer holds the worker lock, then expires the saved joint deadline. It requires the peer to stop without staging, the lock to become available, both states to stay unchanged and a repeat request to return the same rejection. The suite then settles the same direct call with a fresh ID, followed by a nested call through Ethereum.
 
+## Dedicated prover workers
+
+A sequencer can send individual circuit jobs to an [Aztec v6 broker](https://docs.aztec.network/operate/operators/prover/overview). Use a dedicated instance for each rollup and start fresh brokers for a cold timing test. The included server binds to `127.0.0.1` and runs one agent by default. It exposes only the job submission, status, completion and cancellation methods. The broker holds unpublished circuit inputs in memory. Only use trusted workers and a private tunnel to another host. No service is contacted unless you supply a broker URL.
+
+For example, on the prover machine with this checkout and the pinned tools, run
+
+```sh
+EEZ_PROVER_PORT=8079 make prover-broker
+```
+
+On the sequencer machine with a local forwarding address for that service, run
+
+```sh
+EEZ_PROVER_BROKERS=http://127.0.0.1:8079 make test-native-timing
+```
+
+The two processes can also run on the same machine. For two rollups, run a second broker with another port and supply both addresses in rollup slot order, separated by a comma. This isolates jobs with identical inputs across rollups. For example, with two dedicated brokers,
+
+```sh
+EEZ_PROVER_BROKERS=http://127.0.0.1:8079,http://127.0.0.1:8080 make test-native-joint
+```
+
+The pinned v6 socket backend ordinarily caps each instance at 16 threads. The native rollup prover passes the host’s available CPU count to bb explicitly. The broker divides it among its agents. Set `EEZ_PROVER_THREADS` to override the thread count per instance, for example when multiple sequencers share hardware. Both the socket and file-backed paths honor it. An existing `HARDWARE_CONCURRENCY` setting is used if `EEZ_PROVER_THREADS` is unset. The setting must fit the host's CPU allocation.
+
+Set `EEZ_PROVER_AGENTS` on the broker to run independent jobs concurrently when its machine has sufficient resources. [Aztec’s hardware guidance](https://docs.aztec.network/operate/operators/concepts/hardware#prover) lists 32 cores and 128 GB of RAM per agent. Agents can run parity, AVM and Chonk jobs concurrently. The final root circuit still depends on the earlier proofs and runs on one agent. A broker on the same small machine does not remove that bottleneck. Avoid `EEZ_SERIAL_PROVER=1` when testing parallel workers. It serializes submissions.
+
+The sequencer keeps wallet proving local. It builds the proof tree, checks the sealed archive and runs the same native verifier preflight. Transfer and queueing count against the original checkpoint deadline. An unavailable broker, a mismatched result or an expired checkpoint cannot trigger a fallback to a local prover. The sequencer sends cancellation to the broker on failure. If the connection drops, the worker may continue until its independent per-job timeout. Both processes default to 72 seconds. For a longer private experiment set `EEZ_PROOF_WINDOW_MS` on both machines. For a dry run set `EEZ_PROOF_MODE=simulate` on both and use `make test-circuits` on the sequencer.
+
 ## Measured native publication
 
 **The native prover missed the 72-second deadline on a two-vCPU Linux VM with 7.7 GiB RAM.** The strict timing test stopped during the deployment checkpoint. Both pending and proven tips stayed at zero. A fresh `make test-native-timing` run with a one-hour private budget kept the original L1 parent unchanged until inclusion. The real verifier accepted both proofs. A second offline check with v6.0.0 bb-avm verified both and rejected a one-bit change to each.
@@ -72,6 +102,15 @@ The [joint deadline test](../tests/multi/deadline.ts) delays the second wallet s
 | Ethereum → Aztec | 15 | 586,863 ms | 356 ms | 587,219 ms | No |
 
 The second transaction used 1,844,090 gas. The receipt, proven tip and EEZ registry all agreed on checkpoint 2. The application test recovered the original result without another increment. The root rollup circuit alone took 401 seconds on that checkpoint. This host can include an already prepared bundle within a slot. It cannot generate a fresh native proof within that slot. The default local experience uses mock proving.
+
+A second trial used a standard GitHub-hosted Linux x64 runner with four CPUs and 16 GB of memory. The [strict run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50387373148) also stopped before the deployment was published. The [20-minute experiment](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50388174483) verified both checkpoints with the stock native binaries and the legacy MSM option, without the private scratch helper.
+
+| Native checkpoint | L1 block | Preparation | Inclusion | Total | Within 72 seconds end to end |
+|---|---:|---:|---:|---:|---|
+| Deployment | 7 | 369,932 ms | 3,155 ms | 373,087 ms | No |
+| Ethereum → Aztec | 16 | 303,563 ms | 731 ms | 304,294 ms | No |
+
+The application’s public transaction base, block root, checkpoint root and epoch root must run in order. On that runner those proofs took 74,160 ms, 12,026 ms, 64,934 ms and 112,382 ms respectively.
 
 ### Earlier joint and full single-rollup runs
 

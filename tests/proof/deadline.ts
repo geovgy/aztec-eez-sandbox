@@ -7,8 +7,18 @@ import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { withFileLock } from '../../src/lock.ts';
 import { toHex, zeroHash } from 'viem';
 import { SLOT_MS, publicationTiming, type ProofClock } from '../../src/proof-timing.ts';
+import { proverThreads } from '../../src/proof-config.ts';
 import { fileProof } from '../../src/file-prover.ts';
 import { proofInstance, proofSignal, withProofWindow } from '../../src/proof-window.ts';
+
+assert.equal(proverThreads(1, 64), 64);
+assert.equal(proverThreads(2, 128), 64);
+assert.equal(proverThreads(3, 2), 1);
+assert.equal(proverThreads(1, 64, '24'), 24);
+for (const invalid of ['0', '-2', '1.5', '65', 'no']) {
+  assert.throws(() => proverThreads(1, 64, invalid), /EEZ_PROVER_THREADS/);
+}
+console.log('PASS native agents can use their share of a large host and honor an explicit thread count');
 
 // Keep the original cutoff, even if the prover has only just finished.
 // A longer private experiment still has a single slot to consume proofs.
@@ -39,7 +49,7 @@ console.log('PASS strict and extended budgets keep the earliest cutoff and one i
 const dir = await mkdtemp(join(tmpdir(), 'eez-proof-'));
 try {
   const executable = join(dir, 'blocked');
-  await writeFile(executable, '#!/bin/sh\ntrap "" TERM\necho $$ > "' + join(dir, 'pid') + '"\nexec sleep 120\n', { mode: 0o700 });
+  await writeFile(executable, '#!/bin/sh\ntrap "" TERM\necho "$HARDWARE_CONCURRENCY" > "' + join(dir, 'threads') + '"\necho $$ > "' + join(dir, 'pid') + '"\nexec sleep 120\n', { mode: 0o700 });
   const started = Date.now();
   let disposed = 0;
   const create = async () => ({ async [Symbol.asyncDispose]() { disposed++; } });
@@ -57,7 +67,7 @@ try {
         assert.equal(proofSignal(), signal);
         const running = await proofInstance(create);
         try {
-          await fileProof(executable, dir, '', new Uint8Array(), 'unused', 'ultra_keccak_honk');
+          await fileProof(executable, dir, '', new Uint8Array(), 'unused', 'ultra_keccak_honk', 32);
         } finally {
           await running[Symbol.asyncDispose]();
         }
@@ -68,6 +78,7 @@ try {
   }), /missed its publication window/);
   assert.equal(disposed, 2);
   assert.equal(proofSignal(), undefined);
+  assert.equal((await readFile(join(dir, 'threads'), 'utf8')).trim(), '32');
   const pid = Number(await readFile(join(dir, 'pid'), 'utf8'));
   assert.ok(Number.isSafeInteger(pid) && pid > 0);
   // SIGTERM is ignored. SIGKILL and actual exit must precede rejection.

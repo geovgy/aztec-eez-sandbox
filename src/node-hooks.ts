@@ -29,7 +29,7 @@ registerHooks({
     if (process.env.EEZ_PROOF_MODE === 'native' && url.endsWith('/bb-prover/dest/prover/server/bb_prover.js')) {
       const factory = 'this.bbJsFactory = new BBJsFactory(config.bbBinaryPath, {\n            logger,\n            debugDir: config.bbDebugOutputDir\n        });';
       const source = 'import {proofInstance} from ' + JSON.stringify(proofWindow) + ';\n' +
-        replaceOnce(String(loaded.source), factory, factory +
+        replaceOnce(String(loaded.source), factory, factory.replace('logger,', 'logger, threads: config.eezProverThreads,') +
           'const create = this.bbJsFactory.getInstance.bind(this.bbJsFactory); this.bbJsFactory.getInstance = () => proofInstance(create);');
       if (process.env.EEZ_FILE_BACKED !== '1') return { ...loaded, source };
       const original = 'const instance = _ts_add_disposable_resource(env, await this.bbJsFactory.getInstance(), true);\n' +
@@ -39,7 +39,7 @@ registerHooks({
         replaceOnce(source, original,
           'const key = this.getVerificationKeyDataForCircuit(circuitType); if (key.circuitSize >= 22) {' +
           'proofResult = await fileProof(this.config.bbBinaryPath, workingDirectory, artifact.bytecode, ' +
-          'key.keyAsBytes, outputWitnessFile, getUltraHonkFlavorForCircuit(circuitType)); } else {' + original + '}') };
+          'key.keyAsBytes, outputWitnessFile, getUltraHonkFlavorForCircuit(circuitType), this.config.eezProverThreads); } else {' + original + '}') };
     }
     if (process.env.EEZ_PROOF_MODE === 'native' && url.endsWith('/aztec/dest/local-network/local-network.js')) {
       return { ...loaded, source: replaceOnce(String(loaded.source), 'realVerifier: false', 'realVerifier: true') };

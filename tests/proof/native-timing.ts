@@ -7,12 +7,15 @@ import { aztec } from '../../src/aztec.ts';
 import { verifyEpoch } from '../../src/epoch-verifier.ts';
 import { ethereum } from '../../src/ethereum.ts';
 import { runOperation, values } from '../../src/operations.ts';
+import { proofBrokers, proofWindow } from '../../src/proof-config.ts';
 import { settlementInputs } from '../../src/settled-request.ts';
 import { artifact, read } from '../../src/state.ts';
 import { verifyTiming } from './measure.ts';
 
 const { native, proofMode, proofWindowMs, epochVerifier, domain } = read('network');
 assert.equal(proofMode, 'native');
+assert.equal(proofWindowMs, proofWindow());
+assert.deepEqual(read('network').proofBrokers, proofBrokers('native', 1));
 const rpc = ethereum();
 const az = await aztec();
 try {

@@ -9,6 +9,15 @@ on:
         type: choice
         default: 'off'
         options: ['off', 'strict', 'measure']
+      prover_host:
+        description: Linux runner for the native trial
+        type: choice
+        default: ubuntu-24.04
+        options: [ubuntu-24.04, ubuntu-24.04-arm]
+      legacy_msm:
+        description: Use the legacy bb MSM implementation for small hosts
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -112,7 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        checks: [test-parity, test-multi, test-multi-many, test-multi-sim, 'test-batch test-proof test-circuits']
+        checks: [test-parity, test-multi, test-multi-many, test-multi-sim, 'test-batch test-proof test-circuits test-prover-broker']
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -127,12 +136,12 @@ jobs:
 
   native-timing:
     if: github.event_name == 'workflow_dispatch' && inputs.native_timing != 'off'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.prover_host == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 55
     env:
       EEZ_PROOF_WINDOW_MS: ${{ inputs.native_timing == 'strict' && '72000' || '1200000' }}
       LOG_LEVEL: info
-      BB_MSM_LEGACY: '1'
+      USE_LEGACY_MSM: ${{ inputs.legacy_msm }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -140,9 +149,13 @@ jobs:
           node-version-file: .nvmrc
       - name: Run a fresh native deployment and application call
         run: |
+          uname -m
           nproc
           free -h
+          if [[ "$USE_LEGACY_MSM" == true ]]; then export BB_MSM_LEGACY=1; fi
           make test-native-timing
+      - name: Check native rejection of simulated worker output
+        run: EEZ_PROOF_MODE=native make test-prover-broker
       - name: Report the total and inclusion times
         if: always()
         shell: bash

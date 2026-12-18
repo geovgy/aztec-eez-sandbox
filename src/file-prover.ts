@@ -15,7 +15,7 @@ const targets = {
 } as const;
 
 export async function fileProof(binary: string, dir: string, bytecode: string,
-  verificationKey: Uint8Array, witness: string, flavor: keyof typeof targets) {
+  verificationKey: Uint8Array, witness: string, flavor: keyof typeof targets, threads?: number) {
   const start = performance.now();
   const signal = proofSignal();
   if (!signal) throw Error('Missing checkpoint deadline');
@@ -34,7 +34,9 @@ export async function fileProof(binary: string, dir: string, bytecode: string,
       // The round-parallel allocator in this release can abort on the
       // single-block checkpoint circuit with a small worker count. Use
       // bb's alternate MSM implementation, with identical circuit keys.
-      { signal, env: { ...process.env, TMPDIR: scratch, BB_MSM_LEGACY: process.env.BB_MSM_LEGACY ?? '1' } });
+      { signal, env: { ...process.env, TMPDIR: scratch,
+        HARDWARE_CONCURRENCY: threads?.toString() ?? process.env.HARDWARE_CONCURRENCY,
+        BB_MSM_LEGACY: process.env.BB_MSM_LEGACY ?? '1' } });
     trackProofWorker(job.child);
     await job;
   } finally {

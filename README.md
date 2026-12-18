@@ -71,6 +71,8 @@ Run `make` or `make help` for the built-in command summary.
 | `make test-batch` | Exercise verifier subsets, lifecycle, L2 tables and builder interruption on Anvil. |
 | `make test-proof` | Verify a pinned Aztec v6 epoch proof and an ECDSA proof in one EEZ batch. |
 | `make test-circuits` | Evaluate the rollup circuits on fresh checkpoints with simulated proofs and test deadline rejection. |
+| `make test-prover-broker` | Check broker cancellation, stale output rejection and a fresh settlement through separate v6 proving agents. |
+| `make prover-broker` | Serve the [dedicated native prover](docs/proof-backed-settlement.md#dedicated-prover-workers) on loopback. |
 | `make test-native-workers` | Cancel an active native proof, check that the worker exits, then generate and verify a fresh inbox proof. |
 | `make test-native-timing` | Measure two fresh checkpoints on a prover host, including one Ethereum → Aztec settlement. Report proving, inclusion and total time separately. |
 | `make test-native` | Generate fresh native proofs and verify them in the same transaction as EEZ settlement. See [requirements and timing](docs/proof-backed-settlement.md). |
