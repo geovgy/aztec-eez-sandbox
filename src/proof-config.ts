@@ -65,6 +65,10 @@ export function proverThreads(agents: number, cpus: number, setting?: string) {
   return threads;
 }
 
+export function nativeThreads(agents: number) {
+  return proverThreads(agents, availableParallelism(), process.env.EEZ_PROVER_THREADS ?? process.env.HARDWARE_CONCURRENCY);
+}
+
 export function nativeConfig(agents = 1) {
   const path = (key: string) => {
     const file = process.env[key];
@@ -83,7 +87,7 @@ export function nativeConfig(agents = 1) {
   }
   return {
     bbBinaryPath, noirExecuteBinaryPath,
-    eezProverThreads: proverThreads(agents, availableParallelism(), process.env.EEZ_PROVER_THREADS ?? process.env.HARDWARE_CONCURRENCY),
+    eezProverThreads: nativeThreads(agents),
     bbWorkingDirectory: join(stateDir(), 'bb'),
     noirExecuteWorkingDirectory: join(stateDir(), 'noir-execute'),
   };

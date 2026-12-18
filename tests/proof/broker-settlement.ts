@@ -2,12 +2,17 @@
 // Return the deployment result for a different checkpoint deliberately.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { TestCircuitProver } from '@aztec-labs/bb-prover/test';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { InboxParityPrivateInputs } from '@aztec-labs/stdlib/parity';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import { aztec } from '../../src/aztec.ts';
 import { ethereum } from '../../src/ethereum.ts';
 import { runOperation, values } from '../../src/operations.ts';
+import { proverId } from '../../src/proof-config.ts';
+import { connectProver } from '../../src/prover-broker.ts';
 import { startProverService } from '../../src/prover-service.ts';
 import { has, read } from '../../src/state.ts';
 import { checkRejectedDeployment, verifyTiming } from './measure.ts';
@@ -15,18 +20,54 @@ import { checkRejectedDeployment, verifyTiming } from './measure.ts';
 if (!process.env.EEZ_RUN_DIR || has('network') || !['simulate', 'native'].includes(process.env.EEZ_PROOF_MODE ?? '')) {
   throw Error('Use make test-prover-broker');
 }
+const shared = new TestCircuitProver();
 const worker = new TestCircuitProver();
+const exclusiveJobs = new Set<PropertyKey>();
+const exclusive = new Proxy(worker, { get(target, key) {
+  const method = Reflect.get(target, key);
+  if (typeof method !== 'function') return method;
+  return (...args: unknown[]) => {
+    exclusiveJobs.add(key);
+    return Reflect.apply(method, target, args);
+  };
+} });
 const prove = worker.getRootRollupProof.bind(worker);
 let first: Awaited<ReturnType<typeof prove>> | undefined;
 let calls = 0;
+// Submit other work from a separate client during the first exclusive job.
+// One request is cancelled in the queue. The other must resume on release.
+const probe = (n: number) => InboxParityPrivateInputs.fromMessages([new Fr(n)], Fr.ZERO, proverId.toField());
+const waiting = probe(1337);
+const interrupted = probe(1338);
+let resumed: Promise<unknown> | undefined;
+let probes = 0, cancelledStarts = 0;
+const parity = shared.getInboxParityProof.bind(shared);
+shared.getInboxParityProof = async input => {
+  if (input.toBuffer().equals(interrupted.toBuffer())) cancelledStarts++;
+  if (input.toBuffer().equals(waiting.toBuffer())) probes++;
+  return parity(input);
+};
 worker.getRootRollupProof = async (...args) => {
   calls++;
+  if (calls === 1) {
+    const other = connectProver(service.url, AbortSignal.timeout(30_000));
+    resumed = other.prover.getInboxParityProof(waiting).finally(() => other.stop());
+    void resumed.catch(() => {});
+    const controller = new AbortController();
+    const cancelled = connectProver(service.url, controller.signal);
+    const aborted = assert.rejects(cancelled.prover.getInboxParityProof(interrupted), /stopped|[Aa]borted/);
+    await delay(400);
+    controller.abort();
+    await cancelled.stop();
+    await aborted;
+    assert.equal(probes, 0);
+  }
   if (calls === 2 && first) return first;
   const result = await prove(...args);
   first ??= result;
   return result;
 };
-const service = await startProverService(worker, 72_000, 3);
+const service = await startProverService(shared, 72_000, 3, 0, exclusive);
 const network = (action: 'up' | 'down') => promisify(execFile)('bash', ['scripts/network.sh', action],
   { env: { ...process.env, EEZ_PROVER_BROKERS: service.url } });
 async function simulatedSettlement() {
@@ -74,6 +115,15 @@ try {
   } else {
     await simulatedSettlement();
   }
+  await resumed;
+  assert.equal(probes, 1);
+  assert.equal(cancelledStarts, 0);
+  assert.ok(exclusiveJobs.has('getBlockRootSingleTxRollupProof'));
+  assert.ok(exclusiveJobs.has('getCheckpointRootSingleBlockRollupProof'));
+  assert.ok(exclusiveJobs.has('getRootRollupProof'));
+  assert.ok(!exclusiveJobs.has('getInboxParityProof') && !exclusiveJobs.has('getAvmProof') &&
+    !exclusiveJobs.has('getPublicChonkVerifierProof'));
+  console.log('PASS exclusive rollup jobs kept concurrent work waiting and honored cancellation before release');
 } finally {
   try { await network('down'); } finally { await service.stop(); }
 }

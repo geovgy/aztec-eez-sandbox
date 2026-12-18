@@ -44,6 +44,7 @@ help:
 	  'make test-native-timing' 'Measure fresh native proof preparation and builder inclusion for one EEZ call' \
 	  'make test-native' 'Generate and verify fresh proofs on a private Linux network' \
 	  'make test-native-joint' 'Settle one nested call using fresh proofs from two rollups' \
+	  'make test-prover-pool' 'Run SUITE with one fresh prover broker per rollup' \
 	  'make test-parity' 'Check delivery gas, wire bounds and upstream rollback tables' \
 	  'make test-call-tree' 'Verify nested EEZ calls from both chains' \
 	  'make test-routes' 'Test discovery, explicit routes and receipt recovery' \
@@ -179,7 +180,11 @@ test-circuits: build
 	mkdir -p .state
 	bash scripts/test-circuits.sh
 
-.PHONY: prover-broker test-prover-broker
+.PHONY: prover-broker test-prover-broker test-prover-pool
+test-prover-pool: export SUITE ?= test-native-timing
+test-prover-pool: build
+	node tests/proof/pool.ts "$$SUITE"
+
 test-prover-broker: build
 	node tests/proof/broker.ts
 	@set -eu; mkdir -p .state; EEZ_RUN_DIR=$$(mktemp -d "$(CURDIR)/.state/broker-test-XXXXXX"); \

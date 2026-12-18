@@ -72,6 +72,7 @@ Run `make` or `make help` for the built-in command summary.
 | `make test-proof` | Verify a pinned Aztec v6 epoch proof and an ECDSA proof in one EEZ batch. |
 | `make test-circuits` | Evaluate the rollup circuits on fresh checkpoints with simulated proofs and test deadline rejection. |
 | `make test-prover-broker` | Check broker cancellation, stale output rejection and a fresh settlement through separate v6 proving agents. |
+| `make test-prover-pool SUITE=test-multi-sim` | Run the joint test through two dedicated brokers. [Native suites](docs/proof-backed-settlement.md#dedicated-prover-workers) can use the same harness. |
 | `make prover-broker` | Serve the [dedicated native prover](docs/proof-backed-settlement.md#dedicated-prover-workers) on loopback. |
 | `make test-native-workers` | Cancel an active native proof, check that the worker exits, then generate and verify a fresh inbox proof. |
 | `make test-native-timing` | Measure two fresh checkpoints on a prover host, including one Ethereum → Aztec settlement. Report proving, inclusion and total time separately. |

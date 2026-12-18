@@ -18,6 +18,11 @@ on:
         description: Use the legacy bb MSM implementation for small hosts
         type: boolean
         default: true
+      broker_agents:
+        description: Agents per rollup for a dedicated broker, or off for the in-process prover
+        type: choice
+        default: 'off'
+        options: ['off', '1', '2', '3']
 
 permissions:
   contents: read
@@ -143,6 +148,7 @@ jobs:
       EEZ_PROOF_WINDOW_MS: ${{ inputs.native_timing == 'strict' && '72000' || inputs.native_timing == 'joint' && '2400000' || '1200000' }}
       LOG_LEVEL: info
       USE_LEGACY_MSM: ${{ inputs.legacy_msm }}
+      BROKER_AGENTS: ${{ inputs.broker_agents }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -155,11 +161,16 @@ jobs:
           free -h
           if [[ "$USE_LEGACY_MSM" == true ]]; then export BB_MSM_LEGACY=1; fi
           case "$NATIVE_SUITE" in
-            strict|measure) make test-native-timing ;;
-            single) make test-native ;;
-            joint) EEZ_SERIAL_PROVER=1 make test-native-joint ;;
+            strict|measure) suite=test-native-timing ;;
+            single) suite=test-native ;;
+            joint) export EEZ_SERIAL_PROVER=1; suite=test-native-joint ;;
             *) exit 1 ;;
           esac
+          if [[ "$BROKER_AGENTS" == off ]]; then
+            make "$suite"
+          else
+            EEZ_PROVER_AGENTS="$BROKER_AGENTS" make test-prover-pool SUITE="$suite"
+          fi
       - name: Check native rejection of simulated worker output
         run: EEZ_PROOF_MODE=native make test-prover-broker
       - name: Report the total and inclusion times

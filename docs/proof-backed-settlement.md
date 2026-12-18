@@ -86,11 +86,21 @@ The two processes can also run on the same machine. For two rollups, run a secon
 EEZ_PROVER_BROKERS=http://127.0.0.1:8079,http://127.0.0.1:8080 make test-native-joint
 ```
 
-The pinned v6 socket backend ordinarily caps each instance at 16 threads. The native rollup prover passes the host’s available CPU count to bb explicitly. The broker divides it among its agents. Set `EEZ_PROVER_THREADS` to override the thread count per instance, for example when multiple sequencers share hardware. Both the socket and file-backed paths honor it. An existing `HARDWARE_CONCURRENCY` setting is used if `EEZ_PROVER_THREADS` is unset. The setting must fit the host's CPU allocation.
+The pinned v6 socket backend ordinarily caps each instance at 16 threads. The native rollup prover passes the host’s available CPU count to bb explicitly. A broker divides the CPUs among its agents for concurrent jobs. Once the broker is idle, a transaction base, block root, checkpoint root or epoch root proof can use the full CPU allocation. Other requests wait for that proof’s workers to exit. Their deadlines continue to run while they wait.
+
+Set `EEZ_PROVER_THREADS` to fix the thread count per instance, for example when multiple sequencers share hardware. Both the socket and file-backed paths honor it, including exclusive jobs. An existing `HARDWARE_CONCURRENCY` setting is used if `EEZ_PROVER_THREADS` is unset. The setting must fit the host's CPU allocation.
 
 Set `EEZ_PROVER_AGENTS` on the broker to run independent jobs concurrently when its machine has sufficient resources. [Aztec’s hardware guidance](https://docs.aztec.network/operate/operators/concepts/hardware#prover) lists 32 cores and 128 GB of RAM per agent. Agents can run parity, AVM and Chonk jobs concurrently. The final root circuit still depends on the earlier proofs and runs on one agent. A broker on the same small machine does not remove that bottleneck. Avoid `EEZ_SERIAL_PROVER=1` when testing parallel workers. It serializes submissions.
 
 The sequencer keeps wallet proving local. It builds the proof tree, checks the sealed archive and runs the same native verifier preflight. Transfer and queueing count against the original checkpoint deadline. An unavailable broker, a mismatched result or an expired checkpoint cannot trigger a fallback to a local prover. The sequencer sends cancellation to the broker on failure. If the connection drops, the worker may continue until its independent per-job timeout. Both processes default to 72 seconds. For a longer private experiment set `EEZ_PROOF_WINDOW_MS` on both machines. For a dry run set `EEZ_PROOF_MODE=simulate` on both and use `make test-circuits` on the sequencer.
+
+For a local test, `make test-prover-pool` starts a fresh broker on an ephemeral port for each participating rollup and shuts down the brokers after the test. Set `SUITE` to `test-native-timing` (default), `test-native`, `test-native-joint` or `test-multi-sim`. The last option uses simulated circuits. For example, to run the strict native test with two agents on the same host, use
+
+```sh
+EEZ_PROVER_AGENTS=2 make test-prover-pool SUITE=test-native-timing
+```
+
+The manual GitHub Actions run offers the same choice under `broker_agents`. Leave it off to prove inside the sequencer. The hosted joint suite serializes work across its two rollups to fit the machine's memory.
 
 ## Measured native publication
 
@@ -103,18 +113,18 @@ The sequencer keeps wallet proving local. It builds the proof tree, checks the s
 
 The second transaction used 1,844,090 gas. The receipt, proven tip and EEZ registry all agreed on checkpoint 2. The application test recovered the original result without another increment. The root rollup circuit alone took 401 seconds on that checkpoint. This host can include an already prepared bundle within a slot. It cannot generate a fresh native proof within that slot. The default local experience uses mock proving.
 
-A second trial used a standard GitHub-hosted Linux x64 runner with four CPUs and 16 GB of memory. The [strict run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50387373148) also stopped before the deployment was published. The [20-minute experiment](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50388174483) verified both checkpoints with the stock native binaries and the legacy MSM option, without the private scratch helper.
+The [strict x64 test](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50387373148) and the [strict Arm64 test](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50395697575) both stopped before publishing the deployment. The table shows fresh runs on standard four-CPU, 16 GB GitHub-hosted Linux runners with a 20-minute checkpoint budget and stock binaries. Each row is a single run on shared hardware. The deployment and application totals include preparation and inclusion.
 
-| Native checkpoint | L1 block | Preparation | Inclusion | Total | Within 72 seconds end to end |
-|---|---:|---:|---:|---:|---|
-| Deployment | 7 | 369,932 ms | 3,155 ms | 373,087 ms | No |
-| Ethereum → Aztec | 16 | 303,563 ms | 731 ms | 304,294 ms | No |
+| Host and bb setting | Deployment total | Application total | Application inclusion | Application epoch root |
+|---|---:|---:|---:|---:|
+| [Arm64, default MSM](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50394016223) | 210,370 ms | 167,893 ms | 533 ms | 60,643 ms |
+| [Arm64, legacy MSM](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50391958680) | 269,550 ms | 229,246 ms | 663 ms | 83,450 ms |
+| [x64, legacy MSM](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50388174483) | 373,087 ms | 304,294 ms | 731 ms | 112,382 ms |
+| [x64, default MSM](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50391982663) | 419,236 ms | 352,158 ms | 875 ms | 130,248 ms |
 
-The application’s public transaction base, block root, checkpoint root and epoch root must run in order. On that runner those proofs took 74,160 ms, 12,026 ms, 64,934 ms and 112,382 ms respectively.
+The application’s transaction base, block root, checkpoint root and epoch root depend on one another. In the Arm64 run with bb's default MSM, those four proofs took 39,781 ms, 5,989 ms, 35,463 ms and 60,643 ms. They consumed 141,876 ms before counting the initial proofs, witness generation, verification and inclusion.
 
-The [four-CPU Arm64 run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50391958680) used the same budget and legacy MSM setting. It took 269,550 ms for deployment and 229,246 ms for the application. The final root proofs alone took 98,820 ms and 83,450 ms. The runner also checked that a native sequencer rejected a separate simulated proof with matching public inputs.
-
-The two-vCPU VM also ran both checkpoints through one dedicated local broker agent. Preparation took 643,129 ms and 777,336 ms. Inclusion took 2,070 ms and 401 ms. Both proofs verified with the pinned keys and both one-bit mutations failed verification. Other tests shared the VM during this run, so these times document functionality and missed deadlines only.
+The two-vCPU VM also ran both checkpoints through one dedicated local broker agent. Preparation took 643,129 ms and 777,336 ms. Inclusion took 2,070 ms and 401 ms. Other tests shared the VM during that run. A further test of the in-process prover with a different scratch allocator took 549,619 ms and 616,017 ms end to end. All four proofs passed independent verification with the pinned keys and all four one-bit mutations failed verification.
 
 ### Earlier joint and full single-rollup runs
 
