@@ -4,10 +4,10 @@ import { startAnvil } from '@aztec-labs/ethereum/test';
 import { Proof } from '@aztec-labs/stdlib/proofs';
 import { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import {
-  concatHex, encodeFunctionData, keccak256, parseEventLogs, slice, toHex, type Abi, type Hex, type TransactionSerialized,
+  concatHex, encodeAbiParameters, encodeFunctionData, keccak256, parseEventLogs, slice, toHex, zeroHash, type Abi, type Hex, type TransactionSerialized,
 } from 'viem';
 import { abis } from '../../out/demo-abis.ts';
-import { proveBatch, postBatch, transition } from '../../src/batch.ts';
+import { proveBatch, postBatch, transition, updatesWire } from '../../src/batch.ts';
 import { epochDomain, epochEvidence, epochSystem, verifyEpoch, requireHonk } from '../../src/epoch-verifier.ts';
 import { deployer, ethereum, evmWallet, signer } from '../../src/ethereum.ts';
 import { candidateBlock, withL1Lock } from '../../src/l1-bundle.ts';
@@ -54,15 +54,19 @@ async function run() {
   const impl = await deploy('Rollup', [registry]);
   const init = encodeFunctionData({ abi: abis.Rollup, functionName: 'initialize',
     args: [poster, 2n, [attester], [keccak256(concatHex([registry, attester]))]] });
-  const manager = await deploy('TransparentUpgradeableProxy', [impl, poster, init]);
-  await mined(await wallet.writeContract({ address: registry, abi: abis.EEZ,
-    functionName: 'registerRollup', args: [manager, currentRoot] }));
-  const id = await rpc.readContract({ address: manager, abi: abis.Rollup, functionName: 'rollupId' });
-  // The release vector identifies a circuit domain, not a live rollup.
-  // Isolate this registry and use its deployed verifier as the domain label.
-  const system = await deploy('AztecEpochProofSystem', [registry, verifier, verifier, poster, id, domain]);
-  const key = await rpc.readContract({ address: system, abi: abis.AztecEpochProofSystem, functionName: 'verificationKey' });
-  await mined(await wallet.writeContract({ address: manager, abi: abis.Rollup, functionName: 'addProofSystem', args: [system, key] }));
+  async function fixtureRollup() {
+    const manager = await deploy('TransparentUpgradeableProxy', [impl, poster, init]);
+    await mined(await wallet.writeContract({ address: registry, abi: abis.EEZ,
+      functionName: 'registerRollup', args: [manager, currentRoot] }));
+    const id = await rpc.readContract({ address: manager, abi: abis.Rollup, functionName: 'rollupId' });
+    // The release vector identifies a circuit domain, not a live rollup.
+    // Isolate this registry and use its deployed verifier as the domain label.
+    const system = await deploy('AztecEpochProofSystem', [registry, verifier, verifier, poster, id, domain]);
+    const key = await rpc.readContract({ address: system, abi: abis.AztecEpochProofSystem, functionName: 'verificationKey' });
+    await mined(await wallet.writeContract({ address: manager, abi: abis.Rollup, functionName: 'addProofSystem', args: [system, key] }));
+    return { id, system };
+  }
+  const { id, system } = await fixtureRollup();
   const build = (witness: typeof evidence, root = newRoot) => proveBatch({
     registry, entries: [transition(id, [{ rollupId: id, currentRoot, newRoot: root, etherDelta: 0n }])],
     sender: poster, callData: keccak256(concatHex([domain, registry, evidence.fields[5]])),
@@ -81,6 +85,38 @@ async function run() {
     assert.equal(r.status, 'reverted');
     assert.equal(await root(), currentRoot);
   }
+  // Use two separately registered fixture adapters with the same public
+  // test vector. The two verifier inputs have different rollup IDs and keys.
+  // Simulate the joint queue without consuming the vector in the registry.
+  const peer = await fixtureRollup();
+  const participants = [{ id, system }, peer];
+  const intermediate = keccak256(concatHex([currentRoot, newRoot]));
+  const updates = (from: Hex, to: Hex) => participants.map(({ id: rollupId }) =>
+    ({ rollupId, currentRoot: from, newRoot: to, etherDelta: 0n }));
+  const pins = (root: Hex) => participants.map(({ id: rollupId }) => ({ rollupId, root }));
+  async function queue(archive = newRoot, last = newRoot, peerProof = evidence) {
+    const { batch } = await proveBatch({
+      registry, sender: poster, immediate: 0, pins: pins(currentRoot),
+      entries: [
+        transition(peer.id, updates(currentRoot, intermediate), keccak256(currentRoot)),
+        transition(id, updates(intermediate, last), keccak256(intermediate)),
+      ],
+      staticEntries: [{ destinationRollupId: id, expectedRoots: pins(intermediate),
+        proxyEntryHash: keccak256(newRoot), l2ToL1Calls: [], rollingHash: zeroHash, success: true, returnData: newRoot }],
+      callData: encodeAbiParameters([updatesWire, { type: 'bytes32' }], [updates(currentRoot, archive), domain]),
+      selections: participants.map(p => ({ rollupId: p.id, systems: [epochSystem(p.system, p === peer ? peerProof : evidence),
+        { address: attester, prove: hash => signer.sign({ hash }) }] })),
+    });
+    assert.equal(batch.proofs.length, 3);
+    return rpc.simulateContract({ account: poster, address: registry, abi: abis.EEZ,
+      functionName: 'postAndVerifyBatch', args: [batch] });
+  }
+  await queue();
+  await assert.rejects(queue(intermediate, intermediate), /revert/i);
+  await assert.rejects(queue(newRoot, intermediate), /revert/i);
+  await assert.rejects(queue(newRoot, newRoot, altered), /revert/i);
+  assert.equal(await root(), currentRoot);
+  console.log('PASS two Honk adapters accept a joint queue with a static lookup and reject altered summary, final roots or peer proof');
   const { batch, shared } = await build(evidence);
   const receipt = await withL1Lock(() => candidateBlock(async ({ submit, mine, initial }) => {
     const raw = await deployer.signTransaction(await wallet.prepareTransactionRequest({

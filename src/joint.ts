@@ -12,13 +12,13 @@ import { type Inspect, MAX_CROSSINGS } from './call-tree.ts';
 import { operationId, ethereumProxyForAztec } from './custom.ts';
 import { callFields, hexBytes, noirAddress, pack } from './custom-codec.ts';
 import { withEthereumReplay } from './discovery.ts';
-import { ethereum, nativeABI } from './ethereum.ts';
+import { ethereum, ethereumAccount, nativeABI } from './ethereum.ts';
 import { gasAt, gasSchedule, matchesSchedule, type GasSchedule } from './gas.ts';
 import {
-  ETHEREUM, jointCommitment, jointConfig, jointPlan, jointPublisher, jointTree, participantIds, project, validateJoint,
+  ETHEREUM, jointCommitment, jointConfig, jointLookup, jointPlan, jointPublisher, jointTree, participantIds, project, validateJoint,
   type Crossing, type Endpoint, type JointPlan,
 } from './joint-tree.ts';
-import { abortJoint, recoverJoint } from './joint-publisher.ts';
+import { abortJoint, publishLookup, recoverJoint } from './joint-publisher.ts';
 import { aztecTree } from './replies.ts';
 import { has, onRollup, read, save, shared } from './state.ts';
 
@@ -47,8 +47,12 @@ export async function registerRollupProxy(sessions: Sessions, from: number, to: 
 }
 
 function originFor(sessions: Sessions, request: JointRequest) {
+  if (request.origin === ETHEREUM) {
+    return { origin: ETHEREUM, sender: ethereumAccount(request.sender).address, to: getAddress(request.to),
+      data: hexBytes(request.data, 'outer Ethereum calldata'), gas: gasSchedule(request.gas) };
+  }
   const az = sessions.get(request.origin);
-  if (!az) throw Error('Joint composition requires an explicit Aztec origin rollup ID');
+  if (!az) throw Error('Use origin 0 for Ethereum or a configured Aztec rollup ID');
   return { origin: request.origin, sender: az.account(request.sender).toString(),
     to: noirAddress(request.to), data: hexBytes(request.data, 'outer Noir calldata'), gas: gasSchedule(request.gas) };
 }
@@ -127,7 +131,8 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
     }
   }
 
-  await withEthereumReplay(undefined, publisher.address, async inspect => {
+  const outer = origin === ETHEREUM ? { to: plan.to, data: plan.data } : undefined;
+  await withEthereumReplay(outer, outer ? plan.sender : publisher.address, async inspect => {
     inspectors.set(ETHEREUM, inspect);
     await visit(origin, 0);
   }, routes);
@@ -156,14 +161,29 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
 export type JointResult = {
   status: 'settled'; id: Hex; commitment: Hex; block: string; posting: Hex; proposals: Hex[];
   rollupIds: number[]; results: Hex[]; transactions: Hex[];
+  applicationTx?: Hex; applicationSender?: Address; confirmation?: Hex;
 } | { status: 'reverted'; id: Hex; reason: string };
 
 export async function jointOutcome(sessions: Sessions, id: Hex): Promise<JointResult> {
   const { joint } = jointConfig();
-  const ids = participantIds(jointPlan(id));
+  const plan = jointPlan(id);
+  const ids = participantIds(plan);
+  const lookup = jointLookup(plan);
   const deadline = shared(() => read('joint-window-' + id).deadline) as number;
   const waitUntil = Math.max(deadline, Date.now()) + 60_000;
   let result = await recoverJoint(id);
+  if (!result && lookup && Date.now() < deadline) {
+    // The absence of native transactions also means no sequencer can
+    // validate the quoted rows. Re-simulate the exact plan before posting.
+    let fresh: JointPlan | undefined;
+    try {
+      fresh = await prepareJoint(sessions, plan);
+    } catch (error) {
+      result = await abortJoint(id, 'Joint lookup revalidation failed: ' + String(error));
+    }
+    if (fresh) result = isDeepStrictEqual(plan, fresh)
+      ? await publishLookup(plan) : await abortJoint(id, 'Joint lookup changed before publication');
+  }
   while (Date.now() < waitUntil) {
     result ??= shared(() => has('joint-result-' + id) ? read('joint-result-' + id) as JointResult : undefined);
     if (!result && Date.now() >= deadline) result = await abortJoint(id, 'Joint publication deadline expired');
@@ -171,9 +191,11 @@ export async function jointOutcome(sessions: Sessions, id: Hex): Promise<JointRe
       const commitment = await ethereum().readContract({ address: joint, abi: abis.JointSettlement,
         functionName: 'completed', args: [id] });
       if (commitment !== result.commitment || commitment === zeroHash || !isDeepStrictEqual(result.rollupIds, ids) ||
-          result.proposals.length !== ids.length || result.transactions.length !== ids.length) {
+          result.proposals.length !== (lookup ? 0 : ids.length) || result.transactions.length !== result.proposals.length ||
+          (plan.origin === ETHEREUM && (!result.applicationTx || result.applicationSender !== plan.sender || !result.confirmation))) {
         throw Error('Joint receipt does not match L1');
       }
+      if (lookup) return result;
       const { transactions } = result;
       const receipts = await Promise.all(ids.map((rid, i) =>
         sessions.get(rid)!.node.getTxReceipt(TxHash.fromString(transactions[i]))));
@@ -203,6 +225,17 @@ export async function publishJoint(sessions: Sessions, input: JointPlan, windowM
     if (!isDeepStrictEqual(jointPlan(id), plan)) throw Error('Operation ID conflict');
     return jointOutcome(sessions, id);
   }
+  for (const chain of ids) {
+    if (onRollup(chain, () => has('intent-' + id) || has('submitted-' + id))) throw Error('Operation ID conflict');
+  }
+  const remember = () => shared(() => {
+    save('joint-window-' + id, { deadline: Date.now() + windowMs });
+    save('joint-plan-' + id, plan);
+  });
+  if (jointLookup(plan)) {
+    remember();
+    return jointOutcome(sessions, id);
+  }
   const commitment = jointCommitment(plan);
   const inputs = await Promise.all(ids.map(async chain => {
     const az = sessions.get(chain)!;
@@ -214,17 +247,13 @@ export async function publishJoint(sessions: Sessions, input: JointPlan, windowM
     const fee = await router.fee(tree);
     const intent = { id, tree, joint: commitment, fromEthereum, ...(fromEthereum
       ? { bundleSender: from.toString() } : { directAztecSender: plan.sender }) };
-    if (onRollup(chain, () => has('intent-' + id) || has('submitted-' + id))) throw Error('Operation ID conflict');
     return { chain, az, tx, from, intent, fee };
   }));
   const test = createTestClient({ mode: 'anvil', chain: foundry, transport: http(read('network').l1) });
   // Advance past the last-built slots before the sequencers select a slot.
   const head = await ethereum().getBlock({ blockTag: 'latest' });
   await test.setNextBlockTimestamp({ timestamp: head.timestamp + 144n });
-  shared(() => {
-    save('joint-window-' + id, { deadline: Date.now() + windowMs });
-    save('joint-plan-' + id, plan);
-  });
+  remember();
   for (const { chain, intent } of inputs) onRollup(chain, () => save('intent-' + id, intent));
   const send = ({ chain, az, tx, from, fee }: typeof inputs[number]) => onRollup(chain,
     () => az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from, fee, wait: 'NO_WAIT' }), from));

@@ -9,15 +9,13 @@ import {
   slice, toHex, zeroAddress, zeroHash, type Address, type Hex, type TransactionSerialized,
 } from 'viem';
 import { abis } from '../../out/demo-abis.ts';
-import { entryWire } from '../../src/batch.ts';
-import { honkCodeHash, requireHonk, verifierABI } from '../../src/epoch-verifier.ts';
+import { epochEnvelope as envelope, honkCodeHash, requireHonk, verifierABI } from '../../src/epoch-verifier.ts';
 import { ethereum, ethereumAccount } from '../../src/ethereum.ts';
 import { candidateBlock, verifyEpochInclusion, withL1Lock } from '../../src/l1-bundle.ts';
 import { has, read, root, stateDir } from '../../src/state.ts';
-import { jointPlan, participantIds } from '../../src/joint-tree.ts';
+import { ETHEREUM, jointLookup, jointPlan, participantIds } from '../../src/joint-tree.ts';
 
 const verify = parseAbi(['function verify(bytes proof,bytes32 input) view returns (bool)']);
-const envelope = [entryWire, { type: 'bytes' }, { type: 'bytes32[]' }, { type: 'bytes' }] as const;
 type Call = { to?: string; input: Hex; output?: Hex; error?: string; calls?: Call[] };
 function verification(frame: Call, system: Address): Call | undefined {
   if (frame.to?.toLowerCase() === system.toLowerCase()) return frame;
@@ -37,7 +35,10 @@ type MinedJoint = { l1: string; joint: Address; id: Hex; hashes: Hex[] };
 export async function verifyMinedJoint(input: MinedJoint) {
   assert.equal(new URL(input.l1).hostname, '127.0.0.1');
   const rpc = createPublicClient({ transport: http(input.l1, { timeout: 60_000 }) });
-  const hash = input.hashes.at(-1)!;
+  const plan = jointPlan(input.id);
+  const ethereumOrigin = plan.origin === ETHEREUM;
+  const lookup = jointLookup(plan);
+  const hash = input.hashes.at(ethereumOrigin ? -3 : -1)!;
   const posting = await rpc.getTransaction({ hash });
   assert.equal(posting.to?.toLowerCase(), input.joint.toLowerCase());
   const blockNumber = posting.blockNumber;
@@ -46,9 +47,10 @@ export async function verifyMinedJoint(input: MinedJoint) {
   const joint = { address: input.joint, abi: abis.JointSettlement, blockNumber };
   const registry = await rpc.readContract({ ...joint, functionName: 'registry' });
   const posted = decodeFunctionData({ abi: abis.JointSettlement, data: posting.input });
-  assert.equal(posted.functionName, 'settle');
+  assert.ok(posted.functionName === 'enqueue' || posted.functionName === 'settle');
+  assert.equal(posted.functionName, ethereumOrigin ? 'enqueue' : 'settle');
   const [id, anchors, , batch] = posted.args;
-  assert.equal(input.hashes.length, anchors.length + 1);
+  assert.equal(input.hashes.length, (lookup ? 0 : anchors.length) + (ethereumOrigin ? 3 : 1));
   assert.equal(id, input.id);
   const trace: Call = await rpc.transport.request({ method: 'debug_traceTransaction',
     params: [hash, { tracer: 'callTracer' }] });
@@ -86,10 +88,16 @@ export async function verifyMinedJoint(input: MinedJoint) {
     assert.equal((await roots(blockNumber))[1], anchor.archive);
     const adapter = await rpc.readContract({ ...joint, functionName: 'epochSystem', args });
     assert.equal(adapter !== zeroAddress, read('network').proofMode === 'native');
+    if (lookup) {
+      assert.equal(anchor.previous, anchor.archive);
+      assert.equal(anchor.aztecTx, zeroHash);
+      assert.ok(!batch.proofSystems.includes(adapter));
+      continue;
+    }
     if (adapter === zeroAddress) continue;
     const index = batch.proofSystems.indexOf(adapter);
     assert.ok(index >= 0);
-    const [, , fields, proof] = decodeAbiParameters(envelope, batch.proofs[index]);
+    const [, , , fields, proof] = decodeAbiParameters(envelope, batch.proofs[index]);
     const honk = await rpc.readContract({ ...rollup, functionName: 'getEpochProofVerifier', blockNumber });
     assert.equal(keccak256((await rpc.getCode({ address: honk, blockNumber }))!), honkCodeHash);
     const call = accepted(checks[index], honk);
@@ -146,7 +154,7 @@ export async function rejectChangedProof(input: {
   // Change only a proof byte. Keep the epoch public inputs and entry intact.
   const original = native ? decodeAbiParameters(envelope, proof) : undefined;
   const changed = original ? encodeAbiParameters(envelope,
-    [original[0], original[1], original[2], changeFirstByte(original[3])]) : changeFirstByte(proof);
+    [original[0], original[1], original[2], original[3], changeFirstByte(original[4])]) : changeFirstByte(proof);
   assert.equal(changed.length, proof.length);
   assert.notEqual(changed, proof);
   const data = encodeFunctionData({ abi: abis.JointSettlement, functionName: 'settle',
@@ -198,7 +206,7 @@ export async function rejectChangedProof(input: {
         const nested = verification(failed, honk);
         assert.ok(nested, 'The changed epoch proof did not reach the pinned Honk verifier');
         assert.deepEqual(decodeFunctionData({ abi: verifierABI, data: nested.input }).args,
-          [changeFirstByte(original[3]), original[2]]);
+          [changeFirstByte(original[4]), original[3]]);
         assert.ok(nested.error || nested.output === zeroHash);
       }
       throw Error('Joint proof verification failed');

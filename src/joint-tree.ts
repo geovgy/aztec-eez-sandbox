@@ -1,6 +1,6 @@
 import { abis } from '../out/demo-abis.ts';
-import { virtualAddress, callFields, pack, noirAddress } from './custom-codec.ts';
-import { ethereum, ethereumAccounts } from './ethereum.ts';
+import { virtualAddress, callFields, pack, noirAddress, hexBytes } from './custom-codec.ts';
+import { ethereum, ethereumAccount, ethereumAccounts } from './ethereum.ts';
 import { MAX_CROSSINGS } from './call-tree.ts';
 import { matchesTreeGas, type GasSchedule } from './gas.ts';
 import { encodeAbiParameters, getAddress, zeroAddress, keccak256, padHex, parseAbiParameters, type Address, type Hex } from 'viem';
@@ -42,6 +42,12 @@ export function jointConfig(): JointConfig {
 export function participantIds(plan: JointPlan) {
   return plan.roots.map(r => r.rollupId);
 }
+// A pure lookup pins already proven archives. No wallet or sequencer
+// should manufacture a checkpoint for a read-only Ethereum request.
+export function jointLookup(plan: JointPlan) {
+  return plan.origin === ETHEREUM && plan.calls.every(c => c.parent !== 0 || c.isStatic || !c.success);
+}
+
 // An Aztec-origin tree executes its Ethereum legs in the joint posting
 // transaction. The proxy still supplies msg.sender at each destination.
 export async function jointPublisher() {
@@ -55,7 +61,10 @@ export async function jointPublisher() {
 // proxy resolution and comparisons against bytes32 values returned by L1.
 function canonicalPlan(plan: JointPlan): JointPlan {
   const endpoint = (e: Endpoint) => e.rollup === ETHEREUM ? e : { ...e, address: noirAddress(e.address) };
-  return { ...plan, sender: noirAddress(plan.sender), to: noirAddress(plan.to),
+  const outer = plan.origin === ETHEREUM
+    ? { sender: ethereumAccount(plan.sender).address, to: getAddress(plan.to) }
+    : { sender: noirAddress(plan.sender), to: noirAddress(plan.to) };
+  return { ...plan, ...outer, data: hexBytes(plan.data, 'joint calldata'),
     calls: plan.calls.map(c => ({ ...c, source: endpoint(c.source), target: endpoint(c.target) })) };
 }
 
@@ -108,7 +117,7 @@ export function jointTree(plan: JointPlan, chain: number): TreeCall[] {
 export function jointCommitment(plan: JointPlan) {
   return keccak256(encodeAbiParameters(parseAbiParameters(
     'string,bytes32,uint64,bytes32,bytes32,bytes,(uint64,bytes32)[],(uint32,uint64,bytes32,uint64,bytes32,address,address,bool,bytes,bytes,uint32,uint32,uint32,uint64)[]',
-  ), ['eez-joint-v3', plan.id, BigInt(plan.origin), plan.sender, plan.to, plan.data,
+  ), ['eez-joint-v3', plan.id, BigInt(plan.origin), padHex(plan.sender), padHex(plan.to), plan.data,
     plan.roots.map(r => [BigInt(r.rollupId), r.root] as const),
     plan.calls.map(c => {
       if (!c.success || !c.result) throw Error('Cannot commit an incomplete or rejected delivery');
@@ -124,7 +133,7 @@ export async function validateJoint(input: JointPlan) {
   const plan = canonicalPlan(input);
   const { ids: configured, registry } = jointConfig();
   const ids = participantIds(plan);
-  if (!ids.includes(plan.origin) || ids.length < 2 ||
+  if ((plan.origin !== ETHEREUM && !ids.includes(plan.origin)) || ids.length < 2 ||
       ids.some((id, i) => !configured.includes(id) || id <= (ids[i - 1] ?? 0)) ||
       !plan.calls.length || plan.calls.length > MAX_CROSSINGS) throw Error('Invalid joint participants');
   if (!matchesTreeGas(plan.gas, plan.calls.map(c => ({ ...c, fromEthereum: c.source.rollup === ETHEREUM })))) {

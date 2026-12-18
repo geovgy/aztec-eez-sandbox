@@ -6,8 +6,8 @@ import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import { decodeAbiParameters, decodeFunctionData, getAbiItem, parseEventLogs, toFunctionSelector,
   toHex, type Address, type ContractFunctionArgs, type Hex } from 'viem';
-import { entryWire, type Batch } from '../../src/batch.ts';
-import { verifyEpoch } from '../../src/epoch-verifier.ts';
+import { type Batch } from '../../src/batch.ts';
+import { epochEnvelope, verifyEpoch } from '../../src/epoch-verifier.ts';
 import { settlementInputs } from '../../src/settled-request.ts';
 import { abis } from '../../out/demo-abis.ts';
 import { checkpointWait } from '../../src/aztec.ts';
@@ -71,9 +71,9 @@ async function verifyProposal(j: number, hash: Hex, blockHash: Hex, anchor: Anch
   const system = jointConfig().epochSystems[id];
   const index = batch.proofSystems.indexOf(system);
   assert.ok(index >= 0 && row.proofSystemIndexes.includes(BigInt(index)));
-  const [entry, callData, fields, proof] = decodeAbiParameters(
-    [entryWire, { type: 'bytes' }, { type: 'bytes32[]' }, { type: 'bytes' }], batch.proofs[index]);
-  assert.deepEqual(entry, batch.entries[0]);
+  const [entries, statics, callData, fields, proof] = decodeAbiParameters(epochEnvelope, batch.proofs[index]);
+  assert.deepEqual(entries, batch.entries);
+  assert.deepEqual(statics, batch.staticEntries);
   assert.equal(callData, batch.callData);
   assert.equal(proof, epoch.proof);
   const record = onRollup(id, () => read('proof-' + anchor.archive));

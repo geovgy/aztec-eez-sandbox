@@ -32,7 +32,7 @@ help:
 	  './eez compose --file request.json' 'Submit a saved outer call' \
 	  'make test-e2e' 'Run the sandbox end-to-end tests' \
 	  'make multi-up' 'Start two Aztec nodes sharing one L1 and registry' \
-	  'make test-multi' 'Test joint roots, direct and nested delivery, rejection and replay' \
+	  'make test-multi' 'Test joint roots, both origins, direct and nested delivery, rejection and replay' \
 	  'make test-multi-many' 'Settle a three-rollup chain, then strict subsets on the same L1' \
 	  'make test-multi-sim' 'Simulate both provers and expire a partially staged joint request' \
 	  'make test-batch' 'Exercise EEZ lifecycle, EIP-4844 and proof thresholds' \
@@ -154,6 +154,7 @@ test-multi test-native-joint: build
 	  $(MAKE) multi-up; \
 	  if [[ $${EEZ_PROOF_MODE:-mock} == mock ]]; then node tests/multi/deployment.ts; fi; \
 	  flock "$$EEZ_RUN_DIR/operation.lock" node tests/multi/test.ts $(joint_args); \
+	  if [[ $${EEZ_PROOF_MODE:-mock} != native ]]; then flock "$$EEZ_RUN_DIR/operation.lock" node tests/multi/ethereum.ts; fi; \
 	  if [[ $${EEZ_PROOF_MODE:-mock} == mock ]]; then node tests/multi/deployment.ts --after-settlement; fi
 
 test-batch: build

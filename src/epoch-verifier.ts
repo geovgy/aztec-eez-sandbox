@@ -5,7 +5,7 @@ import { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import {
   encodeAbiParameters, keccak256, parseAbi, parseAbiParameters, toHex, type Address, type Hex,
 } from 'viem';
-import { entryWire, type ProofSystem } from './batch.ts';
+import { entryListWire, staticListWire, type ProofSystem } from './batch.ts';
 import { ethereum } from './ethereum.ts';
 import { read } from './state.ts';
 
@@ -59,13 +59,17 @@ export async function verifyEpoch(address: Address, domain: Hex, evidence: Evide
   if (!valid) throw Error('Invalid Aztec epoch proof');
 }
 
+export const epochEnvelope = [entryListWire, staticListWire,
+  { type: 'bytes' }, { type: 'bytes32[]' }, { type: 'bytes' }] as const;
+
 // The verifier reconstructs the registry's public input from the batch
 // preimage, checks the selected rollup's roots and verifies the epoch proof.
 export function epochSystem(address: Address, evidence: Evidence): ProofSystem {
   return { address, async prove(_, batch) {
-    if (batch.entries.length !== 1 || batch.staticEntries.length || batch.blobIndices.length ||
-        batch.blockNumber || !batch.bindMsgSenderInPublicInput) throw Error('Unsupported Aztec proof envelope');
-    return encodeAbiParameters([entryWire, { type: 'bytes' }, { type: 'bytes32[]' }, { type: 'bytes' }],
-      [batch.entries[0], batch.callData, evidence.fields, evidence.proof]);
+    if (!batch.entries.length || batch.blobIndices.length || batch.blockNumber || !batch.bindMsgSenderInPublicInput ||
+        batch.immediateStaticEntryCount || (batch.immediateEntryCount && (batch.immediateEntryCount !== 1n ||
+          batch.entries.length !== 1 || batch.staticEntries.length))) throw Error('Unsupported Aztec proof envelope');
+    return encodeAbiParameters(epochEnvelope,
+      [batch.entries, batch.staticEntries, batch.callData, evidence.fields, evidence.proof]);
   } };
 }

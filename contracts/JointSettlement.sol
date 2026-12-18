@@ -23,6 +23,12 @@ contract JointSettlement {
         bytes32 archive;
     }
 
+    struct Application {
+        address sender;
+        address target;
+        bytes32 inputHash;
+    }
+
     EEZ public immutable registry;
     address public immutable publisher;
     mapping(uint64 => ICheckpoint) public native;
@@ -31,6 +37,9 @@ contract JointSettlement {
     mapping(bytes32 => uint256) public prepared;
     mapping(bytes32 => bytes32) public completed;
 
+    mapping(bytes32 => bytes32) private queued;
+
+    event Queued(bytes32 indexed id, address sender, address target, bytes32 inputHash);
     event Settled(bytes32 indexed id, bytes32 indexed commitment);
 
     constructor(
@@ -67,11 +76,15 @@ contract JointSettlement {
 
     // Joint settlement has stricter requirements than standalone syncs.
     // The registry also checks ordering, membership, keys and threshold.
-    function checkSelection(Batch calldata batch, uint256 i, uint64 id) private view {
+    function checkSelection(Batch calldata batch, uint256 i, uint64 id, bool lookupOnly) private view {
         uint64[] calldata indices = batch.rollupIdsWithProofSystems[i].proofSystemIndexes;
         address[] storage systems = required[id];
-        require(indices.length == systems.length, "incomplete joint proofs");
-        for (uint256 j; j < systems.length; ++j) {
+        // A pinned read has no new epoch. It still requires every local
+        // attester and the current proven archive on each rollup.
+        uint256 count = systems.length;
+        if (lookupOnly && address(epochSystem[id]) != address(0)) --count;
+        require(indices.length == count, "incomplete joint proofs");
+        for (uint256 j; j < count; ++j) {
             bool included;
             for (uint256 k; k < indices.length; ++k) {
                 if (batch.proofSystems[indices[k]] == systems[j]) included = true;
@@ -83,7 +96,7 @@ contract JointSettlement {
     // Called inside the strict native propose + prove multicall. Also
     // checked again after all proposals and before the joint EEZ post.
     function prepare(bytes32 id, Anchor calldata a) external {
-        require(id != 0 && completed[id] == 0);
+        require(id != 0 && a.aztecTx != 0 && completed[id] == 0);
         checkTip(a);
         prepared[keccak256(abi.encode(id, a))] = block.number;
     }
@@ -97,31 +110,92 @@ contract JointSettlement {
             rollup.archiveAt(a.checkpoint - 1) == a.previous, "native archive mismatch");
     }
 
-    function settle(bytes32 id, Anchor[] calldata anchors, bytes32 commitment, Batch calldata batch) external {
-        require(msg.sender == publisher && completed[id] == 0 && commitment != 0);
-        uint256 n = anchors.length;
-        require(n >= 2 && batch.entries.length == 1 &&
-            batch.entries[0].rollupUpdates.length == n && batch.entries[0].proxyEntryHash == 0 &&
-            batch.immediateEntryCount == 1 && batch.staticEntries.length == 0 &&
-            batch.bindMsgSenderInPublicInput && batch.rollupIdsWithProofSystems.length == n);
-        require(keccak256(batch.callData) == keccak256(abi.encode(
-            block.chainid, address(registry), address(this), id, anchors, commitment)));
-        for (uint256 i; i < n; ++i) {
+    function validate(bytes32 id, Anchor[] calldata anchors, bytes32 commitment, Batch calldata batch,
+        bool lookupOnly) private view
+    {
+        require(msg.sender == publisher && id != 0 && completed[id] == 0 && queued[id] == 0 && commitment != 0);
+        require(anchors.length >= 2 && batch.rollupIdsWithProofSystems.length == anchors.length &&
+            batch.bindMsgSenderInPublicInput && batch.immediateStaticEntryCount == 0);
+        for (uint256 i; i < anchors.length; ++i) {
             Anchor calldata a = anchors[i];
             require(i == 0 || anchors[i - 1].rollupId < a.rollupId, "unordered joint rollups");
-            require(prepared[keccak256(abi.encode(id, a))] == block.number, "missing joint proposal");
-            checkTip(a);
-            checkSelection(batch, i, a.rollupId);
+            require(batch.rollupIdsWithProofSystems[i].rollupId == a.rollupId);
+            if (lookupOnly) {
+                ICheckpoint rollup = native[a.rollupId];
+                require(a.aztecTx == 0 && a.previous == a.archive &&
+                    rollup.getPendingCheckpointNumber() == a.checkpoint &&
+                    rollup.getProvenCheckpointNumber() == a.checkpoint &&
+                    rollup.archiveAt(a.checkpoint) == a.archive, "stale joint lookup");
+            } else {
+                require(prepared[keccak256(abi.encode(id, a))] == block.number, "missing joint proposal");
+                checkTip(a);
+            }
+            checkSelection(batch, i, a.rollupId, lookupOnly);
+        }
+    }
+
+    function settle(bytes32 id, Anchor[] calldata anchors, bytes32 commitment, Batch calldata batch) external {
+        validate(id, anchors, commitment, batch, false);
+        require(batch.entries.length == 1 && batch.entries[0].rollupUpdates.length == anchors.length &&
+            batch.entries[0].proxyEntryHash == 0 && batch.immediateEntryCount == 1 && batch.staticEntries.length == 0);
+        require(keccak256(batch.callData) == keccak256(abi.encode(
+            block.chainid, address(registry), address(this), id, anchors, commitment)));
+        for (uint256 i; i < anchors.length; ++i) {
+            Anchor calldata a = anchors[i];
             RollupUpdate calldata u = batch.entries[0].rollupUpdates[i];
-            require(u.rollupId == a.rollupId && u.etherDelta == 0 && u.currentRoot == a.previous &&
-                u.newRoot == a.archive && batch.rollupIdsWithProofSystems[i].rollupId == a.rollupId);
+            require(u.rollupId == a.rollupId && u.etherDelta == 0 && u.currentRoot == a.previous && u.newRoot == a.archive);
+        }
+        registry.postAndVerifyBatch(batch);
+        complete(id, anchors, commitment);
+    }
+
+    // The user's own transaction must drive Ethereum-origin proxy entries.
+    // Bind the whole transition as well as the intermediate queue labels.
+    function enqueue(bytes32 id, Anchor[] calldata anchors, bytes32 commitment, Batch calldata batch,
+        Application calldata app) external
+    {
+        validate(id, anchors, commitment, batch, anchors[0].aztecTx == 0);
+        require(app.sender != address(0) && app.target.code.length > 0 &&
+            batch.immediateEntryCount == 0 && batch.expectedRootPerRollup.length == anchors.length);
+        RollupUpdate[] memory updates = new RollupUpdate[](anchors.length);
+        for (uint256 i; i < anchors.length; ++i) {
+            Anchor calldata a = anchors[i];
+            require(batch.expectedRootPerRollup[i].rollupId == a.rollupId &&
+                batch.expectedRootPerRollup[i].root == a.previous);
+            updates[i] = RollupUpdate(a.rollupId, 0, a.previous, a.archive);
+        }
+        bytes32 binding = keccak256(abi.encode(block.chainid, address(registry), address(this), id, anchors, commitment, app));
+        require(keccak256(batch.callData) == keccak256(abi.encode(updates, binding)), "invalid joint application");
+        require(batch.entries.length + batch.staticEntries.length > 0);
+        for (uint256 j; j < batch.entries.length; ++j) {
+            require(batch.entries[j].proxyEntryHash != 0 && batch.entries[j].rollupUpdates.length == anchors.length);
+            for (uint256 i; i < anchors.length; ++i) {
+                RollupUpdate calldata u = batch.entries[j].rollupUpdates[i];
+                require(u.rollupId == anchors[i].rollupId && u.etherDelta == 0 &&
+                    (j > 0 || u.currentRoot == anchors[i].previous));
+            }
+        }
+        queued[id] = keccak256(abi.encode(block.number, anchors, commitment));
+        registry.postAndVerifyBatch(batch);
+        emit Queued(id, app.sender, app.target, app.inputHash);
+    }
+
+    // Completion is a separate transaction in the same private block.
+    // A missed or failed application leaves the whole block uncommittable.
+    function confirm(bytes32 id, Anchor[] calldata anchors, bytes32 commitment) external {
+        require(msg.sender == publisher && queued[id] == keccak256(abi.encode(block.number, anchors, commitment)));
+        delete queued[id];
+        complete(id, anchors, commitment);
+    }
+
+    function complete(bytes32 id, Anchor[] calldata anchors, bytes32 commitment) private {
+        for (uint256 i; i < anchors.length; ++i) {
+            Anchor calldata a = anchors[i];
+            (, bytes32 root,) = registry.rollups(a.rollupId);
+            require(root == a.archive && native[a.rollupId].getProvenCheckpointNumber() == a.checkpoint &&
+                native[a.rollupId].getPendingCheckpointNumber() == a.checkpoint, "EEZ root not consumed");
         }
         completed[id] = commitment;
-        registry.postAndVerifyBatch(batch);
-        for (uint256 i; i < n; ++i) {
-            (, bytes32 root,) = registry.rollups(anchors[i].rollupId);
-            require(root == anchors[i].archive, "EEZ root not consumed");
-        }
         emit Settled(id, commitment);
     }
 }

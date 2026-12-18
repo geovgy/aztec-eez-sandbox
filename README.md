@@ -65,7 +65,7 @@ Run `make` or `make help` for the built-in command summary.
 | `make test-routes` | Check discovery and explicit routes, including rollback and receipt recovery. Generate the compatibility fixtures. |
 | `make test-parity` | Compare rollback traces with the pinned EEZ fixtures. Check gas shortages, high-gas calls and encoding limits. |
 | `make multi-up` | Deploy independent Aztec nodes on one Anvil with a shared EEZ registry. The default is two nodes. |
-| `make test-multi` | Test direct and nested joint settlement and failure recovery on a fresh two-node network. |
+| `make test-multi` | Test Ethereum and Aztec origins, direct and nested joint settlement and failure recovery on a fresh two-node network. |
 | `make test-multi-many` | Settle three-rollup chains and two-rollup subsets. Verify failed publication, proof selection and crash recovery. |
 | `make test-multi-sim` | Run the two-node suite with simulated circuits and expire a request while the second prover is running. |
 | `make test-batch` | Exercise verifier subsets, lifecycle, L2 tables and builder interruption on Anvil. |
@@ -212,7 +212,7 @@ During setup, `./eez register "$noirApp"` returns the Ethereum proxy for a remot
 
 Use the method and arguments of your **outer Ethereum transaction**. Scripts can save `{ "origin": "ethereum", "to": "...", "data": "0x..." }` and submit it with `./eez compose --file request.json`. To retry the same transaction even if the price has since changed, add `"id"` to the file or pass `--id ID` before the positional target.
 
-Composition requires a version 20 network. Stop an older one with `make network-down`, or set `export EEZ_RUN_DIR="$PWD/.state/v20"` before running `make eez-up` and the subsequent commands. The composer runs the outer call on a disposable fork of Anvil and simulates the discovered proxy calls on Aztec. If discovery succeeds, it stages an ordered bundle on Anvil with the batch posting first and the user's signed application transaction second. The strict local builder keeps the block only if both receipts succeed and the application executes the discovered proxy calls. Otherwise it restores the Anvil snapshot and the Aztec sequencer discards any provisional checkpoint. The receipt’s `ethereumTx` identifies the posting and `applicationTx` identifies the user's call.
+Composition requires a version 21 network. Stop an older one with `make network-down`, or set `export EEZ_RUN_DIR="$PWD/.state/v21"` before running `make eez-up` and the subsequent commands. The composer runs the outer call on a disposable fork of Anvil and simulates the discovered proxy calls on Aztec. If discovery succeeds, it stages an ordered bundle on Anvil with the batch posting first and the user's signed application transaction second. The strict local builder keeps the block only if both receipts succeed and the application executes the discovered proxy calls. Otherwise it restores the Anvil snapshot and the Aztec sequencer discards any provisional checkpoint. The receipt’s `ethereumTx` identifies the posting and `applicationTx` identifies the user's call.
 
 ### Compose an Aztec transaction
 
@@ -224,7 +224,7 @@ During setup, `./eez register "$evmApp"` returns the Aztec proxy for a remote Et
 
 The composer runs the outer Noir method in AVM simulation. Each time a registered proxy requests another result, it quotes the entire Ethereum call sequence at a pinned Anvil block. This lets a returned price determine the next call. In one signed Aztec transaction, the wallet loads the reply table, calls the application directly, and checks that the table was consumed. The application sees the wallet as `msg_sender`. The router answers its proxy calls but does not call the application. The publisher rejects a checkpoint if the bracketed calls fail or the Ethereum results do not match.
 
-Use a version 20 sandbox for direct Aztec composition as well.
+Use a version 21 sandbox for direct Aztec composition as well.
 If your existing Noir entry point authorizes only the source router, update it to authorize the wallet instead. Leave the inbound `eez_receive` router check in place.
 
 Identical static reads can return different values when their callbacks see local writes between the reads. Discovery preserves each occurrence. During settlement, the source tries the same-key replies in order against live read-only callback outcomes, without advancing the mutable lookup window. A caught revert undoes writes in the frame and restores the previous lookup window. Unmatched attempts do not count as additional remote calls or appear in `results`.
@@ -431,11 +431,25 @@ Use the TypeScript [joint composer](src/joint.ts) for a tree involving at least 
 
 The [larger example](tests/multi/many.ts) chains calls across every node, first directly and then through an Ethereum relay. It also settles a request between two peers without including the primary node, and another between the highest and lowest IDs. Only participating nodes sign proposals or change roots. The settled receipt lists their IDs in `rollupIds`, in the same order as the `transactions` and `proposals` arrays.
 
-Joint requests start on any configured Aztec rollup. They support direct Aztec calls and calls through Ethereum. The source adapter identifies a direct peer by its canonical Ethereum EEZ proxy, bound to the rollup and native address. The direct path makes no Ethereum application call. A joint tree currently requires successful deliveries. A remote failure or speculative retry rejects the whole request. Single-rollup composition supports caught reverts and nested rollback groups.
+For an [Ethereum-origin request](tests/multi/ethereum.ts), set `origin` to `0`, `sender` to a funded sandbox wallet, `to` to your Solidity application and `data` to its ABI-encoded outer call. For example, if `app` exposes `run(address,address[],uint256[])`, call both counters with
+
+```ts
+const data = encodeFunctionData({
+  abi: abis.JointOrigin,
+  functionName: 'run',
+  args: [sender, [proxyA, proxyB], [3n, 4n]],
+});
+const receipt = await withRollups(sessions =>
+  composeJoint(sessions, { id: newId(), origin: 0, sender, to: app, data }));
+```
+
+The joint publisher queues the mutable calls and static lookups. The selected wallet then signs its own application transaction. Its address is both `msg.sender` and `tx.origin` at the outer application. A final publisher transaction confirms that the participating roots reached their expected archives in that same block. The receipt includes `applicationSender`, `applicationTx` and `confirmation`. A read-only request can use the proven archives without any Aztec transaction or proposal.
+
+Joint requests can also start on any configured Aztec rollup. They support direct Aztec calls and calls through Ethereum. The source adapter identifies a direct peer by its canonical Ethereum EEZ proxy, bound to the rollup and native address. The direct path makes no Ethereum application call. A joint tree currently requires successful deliveries. A remote failure or speculative retry rejects the whole request. Single-rollup composition supports caught reverts and nested rollback groups.
 
 Ethereum contracts called from an Aztec-origin joint request see the joint publisher as `tx.origin` and the calling proxy as `msg.sender`. Discovery and publication both check the configured publisher against the settlement contract.
 
-Each participating publisher stages a signed blob transaction. Anvil includes the proposals in ascending rollup ID order followed by one EEZ batch that consumes all participating roots. The coordinator checks the order, proofs, parent archives, call evidence and resulting roots. A failed check restores the candidate block and discards the provisional checkpoints. See [publication and recovery](docs/proof-backed-settlement.md#publication-and-recovery).
+When the operation writes to Aztec, each participating sequencer stages a signed blob transaction. Anvil includes the proposals in ascending rollup ID order followed by one EEZ batch. An Aztec-origin batch executes immediately. An Ethereum-origin batch lets the signed application call consume the queue. The coordinator checks the order, proofs, parent archives, call evidence and resulting roots. A failed check restores the candidate block and discards the provisional checkpoints. See [publication and recovery](docs/proof-backed-settlement.md#publication-and-recovery).
 
 ## EEZ batches
 

@@ -59,17 +59,22 @@ pub contract JointCounter {
     fn eez_receive(sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         assert(self.msg_sender() == self.storage.router.read(), "inbound only");
         assert((sender != 0) & ((sender == self.storage.peer.read()) | (sender == self.storage.relay.read()) | (sender == self.storage.helper.read())), "wrong source");
-        assert((selector == 0xb20eb4c4) & (args[0] == 32) & (args[1] == 0), "expected bump");
-        let next = self.storage.total.read() + args[2] as u128;
-        self.storage.total.write(next);
         let mut result = [0; 17];
         result[0] = 32;
-        result[2] = next as Field;
-        let proxy = self.storage.downstream.read();
-        if !proxy.is_zero() {
-            let reply = self.call(EthereumProxy::at(proxy).call_ethereum(selector, args));
-            assert((reply[0] == 32) & (reply[1] == 0), "bad downstream result");
-            result[2] = result[2] + reply[2];
+        if selector == 0x59e02dd7 { // peek()
+            assert(args[0] == 0, "expected no arguments");
+            result[2] = self.storage.total.read() as Field;
+        } else {
+            assert((selector == 0xb20eb4c4) & (args[0] == 32) & (args[1] == 0), "expected bump");
+            let next = self.storage.total.read() + args[2] as u128;
+            self.storage.total.write(next);
+            result[2] = next as Field;
+            let proxy = self.storage.downstream.read();
+            if !proxy.is_zero() {
+                let reply = self.call(EthereumProxy::at(proxy).call_ethereum(selector, args));
+                assert((reply[0] == 32) & (reply[1] == 0), "bad downstream result");
+                result[2] = result[2] + reply[2];
+            }
         }
         result
     }

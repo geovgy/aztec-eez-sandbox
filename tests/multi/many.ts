@@ -4,12 +4,12 @@ import { join } from 'node:path';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
-import { decodeFunctionData, getAddress, parseEventLogs, toHex, type Hex } from 'viem';
+import { decodeFunctionData, encodeFunctionData, getAddress, parseEventLogs, toHex, type Hex } from 'viem';
 import { abis } from '../../out/demo-abis.ts';
 import { checkpointWait } from '../../src/aztec.ts';
 import { noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
 import { registerProxy } from '../../src/custom.ts';
-import { ethereum, evmWallet } from '../../src/ethereum.ts';
+import { ethereum, ethereumAccounts, evmWallet } from '../../src/ethereum.ts';
 import { composeJoint, prepareJoint, publishJoint, registerRollupProxy, withRollups } from '../../src/joint.ts';
 import { jointConfig, participantIds } from '../../src/joint-tree.ts';
 import { newId } from '../../src/operations.ts';
@@ -50,6 +50,10 @@ await withRollups(async sessions => {
       abi: abis.JointRelay, bytecode: artifact('JointRelay').bytecode.object, args: [apps[0].proxy, apps[1].proxy],
     }));
     assert.ok(relay);
+    const { contractAddress: origin } = await mined(await wallet.deployContract({
+      abi: abis.JointOrigin, bytecode: artifact('JointOrigin').bytecode.object,
+    }));
+    assert.ok(origin);
     const via = await onRollup(ids[0], () => registerEthereumProxy(sessions.get(ids[0])!, relay));
     const direct: Hex[] = [];
     for (const [i, id] of ids.entries()) {
@@ -60,16 +64,16 @@ await withRollups(async sessions => {
         const az = sessions.get(id)!;
         const app = Contract.at(AztecAddress.fromStringUnsafe(apps[i].noirApp), counter, az.wallet);
         const tx = { from: az.user, wait: checkpointWait };
-        await app.methods.bind(BigInt(apps[(i + n - 1) % n].proxy), BigInt(relay), 0n).send(tx);
+        await app.methods.bind(BigInt(apps[(i + n - 1) % n].proxy), BigInt(relay), BigInt(origin)).send(tx);
         if (i > 0 && i < n - 1) await app.methods.connect(route.proxy).send(tx);
       });
     }
-    const fixture = { apps, relay, direct, via: via.proxy };
+    const fixture = { apps, relay, origin, direct, via: via.proxy };
     save('many-fixture', fixture);
     return fixture;
   }
 
-  const { apps, relay, direct, via }: Awaited<ReturnType<typeof setup>> =
+  const { apps, relay, origin, direct, via }: Awaited<ReturnType<typeof setup>> =
     has('many-fixture') ? read('many-fixture') : await setup();
   async function state() {
     const rows = await Promise.all(ids.map((id, i) => onRollup(id, async () => {
@@ -159,10 +163,48 @@ await withRollups(async sessions => {
     console.log('PASS', routed ? 'through Ethereum' : 'direct', active.map(i => ids[i]), 'ordered proposals, proofs, roots and replay in L1 block', result.block);
   }
 
+  async function fromEthereum(first: number, amount: bigint) {
+    // One root calls the middle of the direct chain, the other its start.
+    // The proxy call order on L1 differs from the order of the proposals.
+    const sender = ethereumAccounts()[jointConfig().publisher].address;
+    const data = encodeFunctionData({ abi: abis.JointOrigin, functionName: 'run',
+      args: [sender, [apps[first].proxy, apps[0].proxy], [amount, amount]] });
+    const req = { id: newId(), origin: 0, sender, to: origin, data };
+    const before = await state();
+    const result = await composeJoint(sessions, req);
+    assert.equal(result.status, 'settled', JSON.stringify(result));
+    const active = ids.filter((_, i) => !i || i >= first);
+    assert.deepEqual(result.rollupIds, active);
+    assert.equal(result.proposals.length, active.length);
+    assert.ok(result.applicationTx && result.confirmation);
+    const after = await state();
+    for (const [i, row] of after.rows.entries()) {
+      const prior = before.rows[i];
+      if (!active.includes(ids[i])) assert.deepEqual(row, prior);
+      else {
+        assert.equal(row.number, prior.number + 1n);
+        assert.equal(row.total, prior.total + amount);
+        assert.equal(row.received, prior.received);
+      }
+    }
+    const chain = after.rows.slice(first);
+    const expected = chain.map((_, i) => chain.slice(i).reduce((total, row) => total + row.total, 0n));
+    assert.deepEqual(result.results.map(BigInt), [...expected, after.rows[0].total]);
+    const application = await mined(result.applicationTx);
+    const [event] = parseEventLogs({ abi: abis.JointOrigin, eventName: 'Applied', logs: application.logs });
+    assert.deepEqual(event.args, { sender, origin: sender, values: [expected[0], after.rows[0].total] });
+    await verifyMinedJoint({ l1: read('network').l1, joint, id: req.id,
+      hashes: [...result.proposals, result.posting, result.applicationTx, result.confirmation] });
+    console.log('PASS Ethereum wallet calls', active, 'in reverse root order in L1 block', result.block);
+  }
+
   await success(0, 3n);
   await success(0, 5n, true);
   await success(n - 2, 7n); // Does not involve the primary node.
   await success(n - 1, 11n); // Nonconsecutive IDs, highest ID starts the request.
+
+  await fromEthereum(1, 17n);
+  await fromEthereum(n - 1, 19n);
 
   const before = await state();
   const quote = await prepareJoint(sessions, await request(0, 13n, true));
