@@ -220,7 +220,13 @@ test-native test-native-timing: test-native-workers
 	  echo "Native run directory $$EEZ_RUN_DIR"; \
 	  trap 'bash scripts/network.sh down' EXIT; \
 	  if ! bash scripts/network.sh up; then \
-	    for record in "$$EEZ_RUN_DIR"/active/rejected-*.json; do [[ ! -f "$$record" ]] || cat "$$record" >&2; done; \
+	    for record in "$$EEZ_RUN_DIR"/active/rejected-*.json; do \
+	      [[ -f "$$record" ]] || continue; \
+	      cat "$$record" >&2; echo >&2; \
+	      if [[ "$@" == test-native-timing ]] && grep -Fq 'Aztec proof missed its publication window' "$$record"; then \
+	        node tests/proof/timeout.ts --native; \
+	      fi; \
+	    done; \
 	    exit 1; \
 	  fi; \
 	  node $(if $(filter test-native-timing,$@),tests/proof/native-timing.ts,src/e2e.ts)

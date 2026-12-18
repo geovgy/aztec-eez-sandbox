@@ -36,7 +36,7 @@ For each accepted non-mock proof block, the builder writes `active/publication-<
 | `totalMs` | Sum of preparation and inclusion. A successful extended run can still miss a single-slot target. |
 | `withinSlot` | True only if the entire measured interval is less than 72,000 ms. |
 
-Run `make test-native-timing` on the target prover host with the default budget to test the single-slot requirement. It reports the run directory. A slow host can hit the cutoff during the deployment checkpoint, before any application request is sent. Use a longer private budget to measure the full interval in that case.
+Run `make test-native-timing` on the target prover host with the default budget to test the single-slot requirement. It reports the run directory. A slow host can hit the cutoff during the deployment checkpoint, before any application request is sent. If that proof expires, the test checks for zero pending and proven tips, no proposal or verification event and no accepted publication record before stopping the network. The timing test still exits with a failure. Use a longer private budget to measure the full interval in that case.
 
 For a clean Linux runner, choose **Local composer** in GitHub Actions and start a manual run. Select `strict` under `native_timing` for the 72-second check, or `measure` for a 20-minute preparation and publication budget per checkpoint. A measured run reports `withinSlot` for each accepted block. Choose an x64 or Arm64 Linux runner. The small-host option selects the legacy MSM implementation in bb. Clearing it uses the native binary's default. The standard runner can still run out of time or memory. For longer native verification, `single` runs the two directions, rejection and recovery suite with a 20-minute checkpoint budget. The `joint` option runs the nested two-rollup settlement and recovery suite with a serial prover and a 40-minute budget for each checkpoint. The default `off` runs the ordinary test suites. A passing extended run does not establish that a checkpoint met the single-slot target.
 
@@ -118,11 +118,12 @@ The [strict x64 test](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/5
 | Host and bb setting | Deployment total | Application total | Application inclusion | Application epoch root |
 |---|---:|---:|---:|---:|
 | [Arm64, default MSM](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50394016223) | 210,370 ms | 167,893 ms | 533 ms | 60,643 ms |
+| [Arm64, default MSM, two broker agents](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50397554485) | 270,757 ms | 225,434 ms | 434 ms | 79,603 ms |
 | [Arm64, legacy MSM](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50391958680) | 269,550 ms | 229,246 ms | 663 ms | 83,450 ms |
 | [x64, legacy MSM](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50388174483) | 373,087 ms | 304,294 ms | 731 ms | 112,382 ms |
 | [x64, default MSM](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50391982663) | 419,236 ms | 352,158 ms | 875 ms | 130,248 ms |
 
-The application’s transaction base, block root, checkpoint root and epoch root depend on one another. In the Arm64 run with bb's default MSM, those four proofs took 39,781 ms, 5,989 ms, 35,463 ms and 60,643 ms. They consumed 141,876 ms before counting the initial proofs, witness generation, verification and inclusion.
+The application’s transaction base, block root, checkpoint root and epoch root depend on one another. In the Arm64 run with bb's default MSM, those four proofs took 39,781 ms, 5,989 ms, 35,463 ms and 60,643 ms. They consumed 141,876 ms before counting the initial proofs, witness generation, verification and inclusion. The [strict two-agent run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50397604971) also expired during deployment. The broker scheduled concurrent jobs with two threads each and reserved four threads for an exclusive job. This did not establish an end-to-end speedup on four CPUs.
 
 The two-vCPU VM also ran both checkpoints through one dedicated local broker agent. Preparation took 643,129 ms and 777,336 ms. Inclusion took 2,070 ms and 401 ms. Other tests shared the VM during that run. A further test of the in-process prover with a different scratch allocator took 549,619 ms and 616,017 ms end to end. All four proofs passed independent verification with the pinned keys and all four one-bit mutations failed verification.
 

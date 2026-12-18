@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import type { Hex } from 'viem';
+import { getAbiItem, type Hex } from 'viem';
 import { SLOT_MS, type ProofClock } from '../../src/proof-timing.ts';
 import { readdirSync } from 'node:fs';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
+import { verifyEpoch } from '../../src/epoch-verifier.ts';
 import { ethereum } from '../../src/ethereum.ts';
 import { has, read, stateDir } from '../../src/state.ts';
 
@@ -33,17 +34,31 @@ export function verifyTiming(block: { hash: Hex; parentHash: Hex; number: bigint
     time.inclusionMs, 'ms, total', time.totalMs, 'ms, end to end under 72s', time.withinSlot);
 }
 
-export async function checkRejectedDeployment(reason: string) {
-  const { native } = read('network');
-  const records = readdirSync(stateDir()).filter(name => /^rejected-0x[0-9a-f]{64}\.json$/.test(name));
+export async function checkRejectedDeployment(reason: string, { allowPrepared = false } = {}) {
+  const { native, epochVerifier, domain, proofWindowMs } = read('network');
+  const files = readdirSync(stateDir());
+  const records = files.filter(name => /^rejected-0x[0-9a-f]{64}\.json$/.test(name));
   assert.equal(records.length, 1);
   assert.deepEqual(read(records[0].slice(0, -5)), { checkpoint: 1, reason });
   assert.equal(has('deployment'), false);
-  assert.ok(!readdirSync(stateDir()).some(name => name.startsWith('proof-') || name.startsWith('publication-')));
+  assert.ok(!files.some(name => name.startsWith('publication-')));
+  for (const name of files.filter(name => name.startsWith('proof-'))) {
+    assert.ok(allowPrepared);
+    assert.equal(name, records[0].replace('rejected-', 'proof-'));
+    const proof = read(name.slice(0, -5));
+    assert.equal(proof.mode, 'native');
+    assert.equal(proof.window, proofWindowMs);
+    assert.equal(proof.checkpoint, 1);
+    assert.equal(proof.archive, name.slice(6, -5));
+    assert.deepEqual(proof.evidence.fields.slice(0, 2), [proof.previous, proof.archive]);
+    await verifyEpoch(epochVerifier, domain, proof.evidence);
+  }
   const rpc = ethereum();
   for (const functionName of ['getPendingCheckpointNumber', 'getProvenCheckpointNumber'] as const) {
     assert.equal(await rpc.readContract({ address: native, abi: RollupAbi, functionName }), 0n);
   }
-  assert.equal((await rpc.getLogs({ address: native, event: RollupAbi.find(e =>
-    e.type === 'event' && e.name === 'CheckpointProposed')!, fromBlock: 0n })).length, 0);
+  for (const name of ['CheckpointProposed', 'L2ProofVerified'] as const) {
+    const event = getAbiItem({ abi: RollupAbi, name });
+    assert.equal((await rpc.getLogs({ address: native, event, fromBlock: 0n })).length, 0);
+  }
 }

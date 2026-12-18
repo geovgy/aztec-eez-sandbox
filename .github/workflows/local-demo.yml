@@ -181,6 +181,10 @@ jobs:
           echo "Checkpoint budget $EEZ_PROOF_WINDOW_MS ms" >> "$GITHUB_STEP_SUMMARY"
           for log in .state/{native,multi}-*/active/{network,peer/network}.log; do
             grep -E 'Generated proof for|EEZ rejected unpublished|Error running operation' "$log" | cut -c1-200 || true
+            # A sequencer can drop a transaction before the first proving
+            # job. The wallet receipt omits the per-transaction reason.
+            grep -Ei 'Dropping [0-9]+ failed txs|Mempool-driven build failed|Automine (propose|checkpoint)|(WARN|ERROR).*(sequencer|p2p|tx.pool|tx.validator|public.processor)|invalid tx|rejecting tx|evicting tx' "$log" \
+              | tail -60 | cut -c1-480 || true
           done
           for file in .state/{native,multi}-*/active/{publication,rejected}-*.json .state/multi-*/active/peer/rejected-*.json; do
             jq -c '{block,preparationMs,inclusionMs,totalMs,withinSlot,reason}' "$file" | tee -a "$GITHUB_STEP_SUMMARY"

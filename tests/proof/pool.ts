@@ -42,8 +42,8 @@ try {
   }
   const test = spawn('make', [suite], { stdio: 'inherit', env: { ...env, EEZ_PROVER_BROKERS: brokers.join(',') } });
   const [exit] = await once(test, 'exit');
-  assert.equal(exit, 0, suite + ' failed');
-  assert.ok(services.every(child => child.connected));
+  if (exit !== 0) process.exitCode = exit ?? 1;
+  else assert.ok(services.every(child => child.connected));
 } finally {
   await Promise.all(services.map(async child => {
     if (child.exitCode !== null || child.signalCode !== null) return;
@@ -53,4 +53,4 @@ try {
     assert.equal(code, 0, 'Prover failed to shut down cleanly');
   }));
 }
-console.log('PASS', suite, 'with', count, 'dedicated prover brokers');
+if (!process.exitCode) console.log('PASS', suite, 'with', count, count === 1 ? 'dedicated prover broker' : 'dedicated prover brokers');
