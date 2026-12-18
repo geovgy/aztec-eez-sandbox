@@ -131,9 +131,22 @@ export function entrySeed(updates: readonly Update[], key: Hex = zeroHash) {
   return keccak256(concatHex([seed, key]));
 }
 
-export function lookup(isStatic: boolean, from: Address, source: bigint, to: Address, destination: bigint, data: Hex) {
-  return keccak256(encodeAbiParameters(parseAbiParameters('bool,address,uint256,address,uint256,uint256,uint256,bytes'),
-    [isStatic, from, source, to, destination, 0n, 0n, data]));
+// L1 and ordinary L2 lookups use zero. For an observed-gas L2 lookup,
+// callGas is sampled at the manager's hash point.
+export function lookup(isStatic: boolean, from: Address, source: bigint, to: Address, destination: bigint, data: Hex,
+  callGas = 0n, value = 0n) {
+  return keccak256(encodeAbiParameters(parseAbiParameters('bool,address,uint64,address,uint64,uint256,uint64,bytes'),
+    [isStatic, from, source, to, destination, value, callGas, data]));
+}
+
+// executeIncomingCrossChainCall binds the delivery cap in the entry seed.
+// _processIncomingCalls always folds a zero-gas hash at CALL_BEGIN.
+export function incomingHashes(destination: bigint, call: ExecutionTable[0][number]['incomingCalls'][number]) {
+  const args = [call.isStatic, call.sourceAddress, call.sourceRollupId, call.targetAddress, destination, call.data] as const;
+  return {
+    proxyEntryHash: lookup(...args, call.gas, call.value),
+    callHash: lookup(...args, 0n, call.value),
+  };
 }
 
 export function transition(destinationRollupId: bigint, rollupUpdates: readonly Update[],

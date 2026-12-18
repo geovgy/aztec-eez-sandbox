@@ -8,7 +8,7 @@ import {
 } from 'viem';
 import { abis } from '../../out/demo-abis.ts';
 import {
-  entrySeed, executeIncoming, executeL2Txs, latestContext, loadTable, lookup, postBatch, postMeta, proveBatch, publicInputs, transition,
+  entrySeed, executeIncoming, executeL2Txs, incomingHashes, latestContext, loadTable, lookup, postBatch, postMeta, proveBatch, publicInputs, transition,
   type Batch, type ExecutionTable, type ProofSystem, type Selection,
 } from '../../src/batch.ts';
 import { deployer, ethereum, ethereumAccounts, evmWallet } from '../../src/ethereum.ts';
@@ -233,14 +233,45 @@ async function run() {
   const data = encodeFunctionData({ abi: abis.BatchChecks, functionName: 'bump' });
   const inbound = { sourceAddress: target, sourceRollupId: b, targetAddress: checker,
     isStatic: false, gas: 0n, value: 0n, revertNextNCalls: 0, data };
-  const identity = lookup(false, target, b, checker, a, data);
-  const begin = keccak256(concatHex([entrySeed([], identity), '0x01', identity]));
-  const end = keccak256(concatHex([begin, '0x02', '0x01', word(1)]));
-  const incoming = { ...row(1), proxyEntryHash: identity, incomingCalls: [inbound], rollingHash: end, returnData: word(1) };
-  await tx(l2, executeIncoming([[{ ...incoming, rollingHash: zeroHash }], []]), false);
-  assert.equal(await rpc.readContract({ address: checker, abi: abis.BatchChecks, functionName: 'value' }), 0n);
-  await tx(l2, executeIncoming([[incoming], []]));
-  assert.equal(await rpc.readContract({ address: checker, abi: abis.BatchChecks, functionName: 'value' }), 1n);
-  assert.equal(await rpc.readContract({ address: checker, abi: abis.BatchChecks, functionName: 'lastSender' }), remote);
+  const value = () => rpc.readContract({ address: checker, abi: abis.BatchChecks, functionName: 'value' });
+  for (const gas of [-1n, 1n << 64n]) assert.throws(() => incomingHashes(a, { ...inbound, gas }));
+  for (const [gas, isStatic] of [[0n, false], [150_000n, false], [50_000n, true]] as const) {
+    const call = { ...inbound, gas, isStatic, data: isStatic
+      ? encodeFunctionData({ abi: abis.BatchChecks, functionName: 'value' }) : data };
+    const { proxyEntryHash: identity, callHash: action } = incomingHashes(a, call);
+    assert.equal(identity, lookup(isStatic, target, b, checker, a, call.data, gas));
+    assert.equal(action, lookup(isStatic, target, b, checker, a, call.data));
+    const expected = await rpc.readContract({ address: l2, abi: abis.EEZL2, functionName: 'computeCrossChainCallHash',
+      args: [isStatic, target, b, checker, a, 0n, gas, call.data] });
+    assert.equal(identity, expected, 'incoming hash must match the deployed EEZL2');
+    const before = await value();
+    const answer = isStatic ? before : before + 1n;
+    const rolling = (hash: Hex) => keccak256(concatHex([
+      keccak256(concatHex([entrySeed([], identity), '0x01', hash])), '0x02', '0x01', word(Number(answer)),
+    ]));
+    const incoming = { ...row(1), proxyEntryHash: identity, incomingCalls: [call],
+      rollingHash: rolling(action), returnData: word(Number(answer)) };
+    const reject = async (row: ExecutionTable[0][number], cause: RegExp) => {
+      const table: ExecutionTable = [[row], []];
+      await assert.rejects(rpc.simulateContract({ address: l2, abi: abis.EEZL2, account,
+        functionName: 'executeIncomingCrossChainCall', args: table }), cause);
+      await tx(l2, executeIncoming(table), false);
+      assert.equal(await value(), before);
+    };
+    if (gas) {
+      assert.notEqual(action, identity);
+      await reject({ ...incoming, proxyEntryHash: action }, /EntryHashMismatch/);
+      await reject({ ...incoming, incomingCalls: [{ ...call, gas: gas + 1n }] }, /EntryHashMismatch/);
+    }
+    await reject({ ...incoming, rollingHash: gas ? rolling(identity) : zeroHash }, /RollingHashMismatch/);
+    const receipt = await tx(l2, executeIncoming([[incoming], []]));
+    const events = parseEventLogs({ abi: abis.EEZL2, eventName: 'IncomingCrossChainCallExecuted', logs: receipt.logs });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].args.crossChainCallHash, identity);
+    assert.equal(events[0].args.callGas, gas);
+    assert.equal(await value(), answer);
+    assert.equal(await rpc.readContract({ address: checker, abi: abis.BatchChecks, functionName: 'lastSender' }), remote);
+    console.log('PASS EEZL2 incoming', isStatic ? 'static' : 'mutable', 'gas', gas, 'entry', identity, 'CALL_BEGIN', action);
+  }
   console.log('PASS EEZL2 load, static cursor, one-use, reload, block expiry, incoming hash and source proxy');
 }

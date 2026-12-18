@@ -412,6 +412,8 @@ The [batch API](src/batch.ts) also works independently of the atomic composer. `
 
 `postBatch`, `postMeta`, `executeL2Txs`, `loadTable` and `executeIncoming` return transaction calldata. The caller controls signing and same-block inclusion. [The batch tests](tests/batch/test.ts) show immediate execution, static and mutable meta calls, deferred L2 transactions, partial queue replacement and block expiry. They use the pinned Solidity EEZ and EEZL2 contracts on Anvil. The Aztec adapter loads and consumes its own Noir reply table in the wallet transaction.
 
+For an incoming EEZL2 delivery, call `incomingHashes(destinationId, incomingCalls[0])`. Use its `proxyEntryHash` for the entry and `entrySeed([], proxyEntryHash)`. Use its `callHash` for the `CALL_BEGIN` step. The entry includes the delivery cap. The rolling step always uses zero gas. Both hashes agree when the cap is zero.
+
 ## How calls with an Aztec transaction settle
 
 1. The composer simulates the outer application call and discovers its proxy calls in execution order. For an Ethereum-origin call it obtains the remote results from Aztec and records the intended wallet, target and calldata. For an Aztec-origin call it quotes the remote calls on Anvil and supplies those replies to the Noir caller in its outer transaction. The native router logs the executed calls for settlement.

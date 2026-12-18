@@ -8,7 +8,7 @@ const contracts = {
   LocalBatchBuilder: ['jointEntry'],
   JointSettlement: ['prepare', 'settle', 'completed', 'epochSystem', 'native', 'registry', 'publisher', 'Settled'],
   BatchExecutor: ['post', 'MetaExecuted', 'executeMetaCrossChainTransactions'],
-  EEZL2: ['loadExecutionTable', 'executeIncomingCrossChainCall', 'entryIndex', 'entriesLength', 'lastLoadBlock', 'getOrCreateCrossChainProxy', 'computeCrossChainProxyAddress'],
+  EEZL2: ['loadExecutionTable', 'executeIncomingCrossChainCall', 'entryIndex', 'entriesLength', 'lastLoadBlock', 'getOrCreateCrossChainProxy', 'computeCrossChainProxyAddress', 'computeCrossChainCallHash', 'IncomingCrossChainCallExecuted', 'EntryHashMismatch', 'RollingHashMismatch'],
   ECDSAProofSystem: [],
   AztecEpochProofSystem: ['verificationKey', 'domain', 'VERIFIER_CODE_HASH'],
   TransparentUpgradeableProxy: [],
