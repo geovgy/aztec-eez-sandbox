@@ -32,12 +32,14 @@ const contracts = {
   LocalCounter: ['value', 'increment'],
   LocalCaller: ['stored', 'incrementAztec', 'incrementAztecBefore'],
   BatchChecks: ['consume', 'bump', 'lastSender', 'check', 'value'],
-  JointRelay: ['setBias', 'calls', 'bias', 'bump'],
+  JointRelay: ['setBias', 'calls', 'bias', 'bump', 'setPath', 'helper'],
+  JointHelper: ['calls'],
   TreeCounter: ['longArgument', 'longOutput', 'largeOuter', 'fillSlots', 'echo', 'readMany', 'bind', 'step', 'peek', 'ticks', 'readChain', 'bump', 'catchFailure', 'repeatFailure', 'catchReadFailure', 'staticRateChanges', 'staticRateRetry', 'startAztecNestedRates', 'forceRollback', 'forceIdenticalRetry', 'Rejected'],
   SwapVault: ['tokenA', 'tokenB', 'pool', 'bindProxy', 'swap', 'deposit', 'retryDeposit', 'release', 'backing', 'Deposited', 'Released'],
   SwapPool: ['quote', 'swap'],
 };
 const sources = {
+  JointHelper: 'JointRelay',
   LocalCounter: 'LocalComposer',
   LocalCaller: 'LocalComposer',
   SwapPool: 'SwapVault',

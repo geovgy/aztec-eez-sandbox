@@ -15,6 +15,7 @@ pub contract JointCounter {
         owner: PublicImmutable<AztecAddress, Context>,
         peer: PublicMutable<Field, Context>,
         relay: PublicMutable<Field, Context>,
+        helper: PublicMutable<Field, Context>,
         total: PublicMutable<u128, Context>,
         received: PublicMutable<u128, Context>,
     }
@@ -27,11 +28,12 @@ pub contract JointCounter {
     }
 
     #[external("public")]
-    fn bind(peer: Field, relay: Field) {
+    fn bind(peer: Field, relay: Field, helper: Field) {
         assert(self.msg_sender() == self.storage.owner.read(), "owner only");
         assert((peer != 0) & (relay != 0) & (self.storage.peer.read() == 0), "already bound");
         self.storage.peer.write(peer);
         self.storage.relay.write(relay);
+        self.storage.helper.write(helper);
     }
 
     #[external("public")]
@@ -48,7 +50,7 @@ pub contract JointCounter {
     #[external("public")]
     fn eez_receive(sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         assert(self.msg_sender() == self.storage.router.read(), "inbound only");
-        assert((sender != 0) & ((sender == self.storage.peer.read()) | (sender == self.storage.relay.read())), "wrong source");
+        assert((sender != 0) & ((sender == self.storage.peer.read()) | (sender == self.storage.relay.read()) | (sender == self.storage.helper.read())), "wrong source");
         assert((selector == 0xb20eb4c4) & (args[0] == 32) & (args[1] == 0), "expected bump");
         let next = self.storage.total.read() + args[2] as u128;
         self.storage.total.write(next);

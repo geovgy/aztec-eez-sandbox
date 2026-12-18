@@ -84,7 +84,10 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
     for (;;) {
       const { rows, indices } = project(calls, chain);
       const probe = await inspectors.get(chain)!(rows, indices[focus]);
-      if (probe.rollbacks?.some(Boolean) || 'retry' in probe) {
+      // An unanswered proxy reverts during discovery. That failure can
+      // unwind a helper and all its earlier calls. Only the replay with
+      // every reply present tells us which frames actually rolled back.
+      if ('retry' in probe || (!('missing' in probe) && probe.rollbacks?.some(Boolean))) {
         throw Error('Joint composition requires a successful call tree without speculative retries');
       }
       if ('done' in probe) {

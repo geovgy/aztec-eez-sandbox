@@ -94,20 +94,21 @@ await withRollups(async sessions => {
       abi: abis.JointRelay, bytecode, args: [apps[0].proxy, apps[1].proxy],
     }));
     assert.ok(relay);
+    const helper = await rpc.readContract({ address: relay, abi: abis.JointRelay, functionName: 'helper' });
     const via = await onRollup(a, () => registerEthereumProxy(sessions.get(a)!, relay));
     for (const [i, id] of chains.entries()) {
       const az = sessions.get(id)!;
       await onRollup(id, async () => {
         const app = Contract.at(AztecAddress.fromStringUnsafe(apps[i].noirApp), counter, az.wallet);
-        await app.methods.bind(BigInt(apps[1 - i].proxy), BigInt(relay)).send({ from: az.user, wait: checkpointWait });
+        await app.methods.bind(BigInt(apps[1 - i].proxy), BigInt(relay), BigInt(helper)).send({ from: az.user, wait: checkpointWait });
       });
     }
-    const fixture = { apps, relay, via: via.proxy };
+    const fixture = { apps, relay, helper, via: via.proxy };
     save('joint-fixture', fixture);
     return fixture;
   }
   type Fixture = Awaited<ReturnType<typeof setup>>;
-  const { apps, relay, via }: Fixture = has('joint-fixture') ? read('joint-fixture') : await setup();
+  const { apps, relay, helper, via }: Fixture = has('joint-fixture') ? read('joint-fixture') : await setup();
   const relayInfo = { address: relay as Address, abi: abis.JointRelay };
   const manager = (id: number) => ({ address: deployment(id).manager as Address, abi: abis.Rollup });
   const threshold = (n: bigint) => wallet.writeContract({ ...manager(b), functionName: 'setThreshold', args: [n] }).then(mined);
@@ -194,6 +195,7 @@ await withRollups(async sessions => {
     assert.deepEqual(await readState(), after);
     console.log('PASS', proxy === via ? 'Aztec → Ethereum → Aztec' : 'direct Aztec → Aztec',
       'origin', origin, 'L1 block', result.block, 'both roots, quorum, result and replay');
+    return result;
   }
   // The focused native test only needs the Ethereum relay. Each extra
   // proxy deployment and registration would require its own epoch proof.
@@ -206,6 +208,25 @@ await withRollups(async sessions => {
   try {
     if (!aliases) return await success(via, 5);
     const { direct, reverse } = aliases;
+    const setPath = (path: number) => wallet.writeContract({ ...relayInfo, functionName: 'setPath', args: [path] }).then(mined);
+    const helperCalls = () => rpc.readContract({ address: helper, abi: abis.JointHelper, functionName: 'calls' });
+    await setPath(1);
+    try {
+      const prior = await helperCalls();
+      const routed = await success(via, 2);
+      const { calls } = read('joint-plan-' + routed.id);
+      assert.equal(calls[0].target.address.toLowerCase(), relay.toLowerCase());
+      assert.equal(calls[1].source.address.toLowerCase(), helper.toLowerCase());
+      assert.equal(await helperCalls(), prior + 1n);
+      await setPath(2);
+      const before = await readState();
+      await assert.rejects(prepareJoint(sessions, await request(via, 2)), /without speculative retries/);
+      assert.deepEqual(await readState(), before);
+      assert.equal(await helperCalls(), prior + 1n);
+      console.log('PASS Solidity helper authenticates the second crossing and distinguishes a real rollback');
+    } finally {
+      await setPath(0);
+    }
     await success(direct, 3);
     await success(reverse, 7, b);
     await success(via, 5);
