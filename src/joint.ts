@@ -55,8 +55,8 @@ function originFor(sessions: Sessions, request: JointRequest) {
 
 function adapter(az: AztecSession, chain: number, plan: JointPlan) {
   return onRollup(chain, () => chain === plan.origin
-    ? aztecTree(az, plan.id, az.account(plan.sender), [new ExecutionPayload([directCall(plan)], [], [])])
-    : aztecTree(az, plan.id));
+    ? aztecTree(az, plan.id, az.account(plan.sender), [new ExecutionPayload([directCall(plan)], [], [])], plan.gas.identity)
+    : aztecTree(az, plan.id, undefined, [], plan.gas.identity));
 }
 
 export async function prepareJoint(sessions: Sessions, request: JointRequest): Promise<JointPlan> {
@@ -135,7 +135,14 @@ export async function prepareJoint(sessions: Sessions, request: JointRequest): P
   for (const chain of ids) {
     const tree = jointTree(plan, chain);
     if (!tree.length) throw Error('No crossing for rollup ' + chain + '. Use single-rollup compose');
-    if (chain !== origin && !('done' in await inspectors.get(chain)!(tree, 0))) throw Error('Unverified inbound EEZ table');
+    if (plan.gas.identity === 'observed' && tree.some(row => !row.fromEthereum)) {
+      const router = await adapter(sessions.get(chain)!, chain, plan);
+      await onRollup(chain, () => router.observeGas(tree));
+      const { indices } = project(calls, chain);
+      calls.forEach((edge, i) => {
+        if (edge.source.rollup === chain) edge.callGas = tree[indices[i + 1] - 1].callGas;
+      });
+    } else if (chain !== origin && !('done' in await inspectors.get(chain)!(tree, 0))) throw Error('Unverified inbound EEZ table');
     if ((await sessions.get(chain)!.node.getBlock('proposed'))?.hash.toString() !== heads.get(chain)) {
       throw Error('Aztec state changed during joint discovery');
     }
@@ -198,10 +205,11 @@ export async function publishJoint(sessions: Sessions, input: JointPlan, windowM
     const fromEthereum = plan.origin !== chain;
     const from = fromEthereum ? az.operator : az.account(plan.sender);
     const tx = await onRollup(chain, () => router.build(tree));
+    const fee = await router.fee(tree);
     const intent = { id, tree, joint: commitment, fromEthereum, ...(fromEthereum
       ? { bundleSender: from.toString() } : { directAztecSender: plan.sender }) };
     if (onRollup(chain, () => has('intent-' + id) || has('submitted-' + id))) throw Error('Operation ID conflict');
-    return { chain, az, tx, from, intent };
+    return { chain, az, tx, from, intent, fee };
   }));
   const test = createTestClient({ mode: 'anvil', chain: foundry, transport: http(read('network').l1) });
   // Advance past both last-built slots before either sequencer selects a slot.
@@ -212,8 +220,8 @@ export async function publishJoint(sessions: Sessions, input: JointPlan, windowM
     save('joint-plan-' + id, plan);
   });
   for (const { chain, intent } of inputs) onRollup(chain, () => save('intent-' + id, intent));
-  const send = ({ chain, az, tx, from }: typeof inputs[number]) => onRollup(chain,
-    () => az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from, wait: 'NO_WAIT' }), from));
+  const send = ({ chain, az, tx, from, fee }: typeof inputs[number]) => onRollup(chain,
+    () => az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from, fee, wait: 'NO_WAIT' }), from));
   const lock = proofWorkerLock();
   try {
     if (lock) {

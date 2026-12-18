@@ -7,7 +7,7 @@ import type { OuterCall } from './discovery.ts';
 import type { AztecSession } from './aztec.ts';
 import { bundleABI, ethereum, multicall, settlementABI } from './ethereum.ts';
 import { has, read } from './state.ts';
-import { deliveryGas, matchesSchedule, sameGas, type DeliveryGas } from './gas.ts';
+import { deliveryGas, matchesTreeGas, sameGas, type DeliveryGas } from './gas.ts';
 import { pack, type Route } from './custom-codec.ts';
 
 export type CustomIdentity = Pick<Route, 'noirApp' | 'evmApp' | 'data' | 'callback'> & {
@@ -116,7 +116,7 @@ export async function verifyRequestInput(
   if (bundled) {
     if (bundled.args[0].id !== id || !('to' in request) ||
         padHex(request.to.toLowerCase() as Hex, { size: 32 }) !== bundled.args[2].toLowerCase() ||
-        bundled.args[3] !== request.data || !matchesSchedule(request.gas, bundled.args[4])) throw Error('Operation ID conflict');
+        bundled.args[3] !== request.data || !matchesTreeGas(request.gas, bundled.args[4])) throw Error('Operation ID conflict');
     return;
   }
   const methods = Array.from(settlementInputs(target, input, read('deployment').settlement), settlementMethod)

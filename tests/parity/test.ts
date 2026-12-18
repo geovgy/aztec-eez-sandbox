@@ -3,14 +3,15 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { MAX_TOTAL_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX } from '@aztec-labs/constants';
-import { TxHash } from '@aztec-labs/stdlib/tx';
+import { ExecutionPayload, TxHash } from '@aztec-labs/stdlib/tx';
 import { type Abi, type Address, type Hex, encodeErrorResult, encodeFunctionData, parseAbi, parseEventLogs, toHex } from 'viem';
+import { avmFrames, verifyAztecTrace, type AvmFrame } from '../../src/avm-trace.ts';
 import { aztec, checkpointWait } from '../../src/aztec.ts';
-import { composeAztec, composeAztecBatch, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
+import { directCall, composeAztec, composeAztecBatch, noirCalldata, registerEthereumProxy } from '../../src/aztec-discovery.ts';
 import { compose, quoteEthereum, registerProxy } from '../../src/custom.ts';
 import { composeFile, readComposeFile } from '../../src/compose-file.ts';
 import { ethereum, ethereumAccounts, evmWallet, nativeABI } from '../../src/ethereum.ts';
-import { loadArtifact } from '../../src/replies.ts';
+import { aztecTree, loadArtifact } from '../../src/replies.ts';
 import { artifact, read, stateDir } from '../../src/state.ts';
 import { findBundlePost } from '../../src/settled-request.ts';
 import { newId } from '../../src/operations.ts';
@@ -108,7 +109,7 @@ async function deliveryCaps() {
   assert.deepEqual(await values(), [1n, 2n]);
   const calls = await verifyCheckpoint(receipt.ethereumTx);
   assert.equal(calls.length, 2);
-  assert.ok(calls.every(row => row.gas.ethereum === gas.ethereum && row.gas.aztecDa === gas.aztecDa));
+  assert.ok(calls.every(row => row.gas.ethereum === gas.ethereum && row.gas.aztecDa === gas.aztecDa && row.callGas === 0n));
   await assert.rejects(composeAztec(az, to, data, id, sender, { ...gas, ethereum: 0 }), /Operation ID conflict/);
   const impossible = { ethereum: 0xffffffff };
   await assert.rejects(composeAztec(az, to, data, undefined, sender, impossible), /Insufficient Ethereum gas/);
@@ -205,6 +206,101 @@ async function nestedBudgets() {
   console.log('PASS ordered static candidates with separate rejected and selected callback caps');
 }
 
+async function observedGas() {
+  const owner = ethereumAccounts()[1];
+  const { address } = await deploy('TreeCounter', 'TreeCounter', [owner.address]);
+  const abi = artifact('TreeCounter').abi;
+  const { proxy, to } = await fixture(address);
+  await mined(await wallet.writeContract({ address, abi, account: owner, functionName: 'bind', args: [proxy] }));
+  const gas = { identity: 'observed' as const, byDepth: { 2: { aztecL2: 2_500_000, aztecDa: 90_000 } } };
+  const sender = az.alternate.toString();
+  const data = await noirCalldata('start(u32,bool)', ['5', '0']);
+  const req = await composeAztec(az, to, data, undefined, sender, gas);
+  assert.equal(req.status, 'settled');
+  const rows = await verifyCheckpoint(req.ethereumTx);
+  const samples = rows.filter(c => !c.fromEthereum).map(c => c.callGas);
+  assert.equal(samples.length, 3);
+  assert.ok(rows.filter(c => c.fromEthereum).every(c => c.callGas === 0n));
+  assert.ok(samples.every(n => (n & 0xffffffffn) > 0n && n >> 32n > 0n));
+  assert.ok(samples[0] > samples[1] && samples[1] > samples[2]);
+  assert.ok((samples[1] & 0xffffffffn) < 2_500_000n && samples[1] >> 32n <= 90_000n);
+  console.log('PASS observed outgoing AVM gas at three depths', samples);
+  for (const file of ['intent-', 'receipt-']) {
+    const name = join(stateDir(), file + req.id + '.json');
+    renameSync(name, name + '.old');
+  }
+  await assert.rejects(composeAztec(az, to, data, req.id, sender, { byDepth: gas.byDepth }), /Operation ID conflict/);
+  assert.deepEqual(await composeAztec(az, to, data, req.id, sender, gas), req);
+
+  const readRates = await noirCalldata('static_rate_changes()', []);
+  const rates = await composeAztec(az, to, readRates, undefined, sender, gas);
+  assert.equal(rates.status, 'settled');
+  assert.deepEqual(rates.results, [1, 2, 1].map(word));
+  const statics = (await verifyCheckpoint(rates.ethereumTx)).filter(c => !c.fromEthereum);
+  assert.equal(new Set(statics.map(c => c.callGas)).size, 3);
+  assert.equal(new Set(statics.map(c => c.data)).size, 1);
+  const tree = await aztecTree(az, rates.id, az.alternate, [new ExecutionPayload([directCall({ to, data: readRates })], [], [])]);
+  const calls = read('intent-' + rates.id).tree;
+  const options = { from: az.alternate, fee: await tree.fee(calls), skipFeeEnforcement: false, skipTxValidation: true };
+  let trace: AvmFrame[] = [];
+  const tx = await tree.build(calls);
+  await az.withPublicSimulation(output => { trace = avmFrames(output.debugLogs); }, () => az.wallet.simulateTx(tx, options));
+  verifyAztecTrace(calls, false, trace, true);
+  for (const bit of [1n, 1n << 32n]) {
+    const changed = structuredClone(calls);
+    changed[0].callGas = toHex(BigInt(changed[0].callGas) ^ bit);
+    assert.throws(() => verifyAztecTrace(changed, false, trace, true), /outgoing lookup gas changed/);
+    await assert.rejects(az.wallet.simulateTx(await tree.build(changed), options));
+  }
+  console.log('PASS repeated static reads use distinct gas keys, changed L2 or DA sample rejected');
+
+  const retry = await composeAztec(az, to, await noirCalldata('start_identical_retry()', []), undefined, sender, gas);
+  assert.equal(retry.status, 'settled');
+  const attempts = await verifyCheckpoint(retry.ethereumTx);
+  assert.equal(attempts[0].data, attempts[2].data);
+  assert.notEqual(attempts[0].callGas, attempts[2].callGas);
+  console.log('PASS observed-gas retry after caught rollback');
+
+  for (const isStatic of [true, false]) {
+    const input = isStatic ? encodeFunctionData({ abi, functionName: 'peek', args: [4] })
+      : encodeFunctionData({ abi, functionName: 'step', args: [4, (1n << 64n) - 1n] });
+    const l1 = await compose(az, { to: address, data: input, gas }, undefined, owner.address);
+    assert.equal(l1.status, 'settled');
+    assert.equal(!l1.aztecTx, isStatic);
+    const tx = await rpc.getTransaction({ hash: l1.ethereumTx });
+    const post = findBundlePost(tx.to, tx.input)!;
+    assert.equal(post.args[4].length, 4);
+    assert.ok(post.args[4].every(c => c.fromEthereum === (c.callGas === 0n) && c.isStatic === isStatic));
+    if (isStatic) {
+      const recorded = read('intent-' + l1.id).tree;
+      const lookup = await aztecTree(az, l1.id);
+      await lookup.verifyObserved(recorded);
+      recorded[1].callGas = toHex(BigInt(recorded[1].callGas) + 1n);
+      await assert.rejects(lookup.verifyObserved(recorded));
+    }
+  }
+  console.log('PASS Ethereum-origin lookup and checkpoint bind observed gas on Aztec callbacks only');
+}
+
+async function gasBands() {
+  const target = await deploy('EEZExpressiveness.t', 'GasSensitiveStaticRead');
+  const { to } = await fixture(target.address);
+  const sender = az.alternate.toString();
+  const data = await noirCalldata('read_gas_bands()', []);
+  const byCall = { 1: { ethereum: 200_000 }, 2: { ethereum: 600_000 } };
+  // Upstream's no-callback characterization. Zero-key reads have
+  // identical lookup evidence and cannot select the second answer.
+  await assert.rejects(composeAztec(az, to, data, undefined, sender, { byCall }), /high gas band changed|reused EEZ reply/);
+  const result = await composeAztec(az, to, data, undefined, sender, { identity: 'observed', byCall });
+  assert.equal(result.status, 'settled');
+  assert.deepEqual(result.results, [word(1), word(2)]);
+  const [low, high] = await verifyCheckpoint(result.ethereumTx);
+  assert.equal(low.data, high.data);
+  assert.notEqual(low.callGas, high.callGas);
+  assert.deepEqual([low.gas.ethereum, high.gas.ethereum], [200_000, 600_000]);
+  console.log('PASS identical upstream static calls at 200k and 600k distinguish both gas bands without callbacks');
+}
+
 async function capacity() {
   const owner = ethereumAccounts()[1];
   const { address } = await deploy('TreeCounter', 'TreeCounter', [owner.address]);
@@ -279,6 +375,8 @@ async function burn() {
 
 try {
   const only = process.argv[2];
+  if (!only || only === 'bands') await gasBands();
+  if (!only || only === 'observed') await observedGas();
   if (!only || only === 'capacity') await capacity();
   if (!only || only === 'schedule') await nestedBudgets();
   if (!only || only === 'gas') await deliveryCaps();

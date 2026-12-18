@@ -65,7 +65,7 @@ type BatchArgs = ContractFunctionArgs<ReturnType<typeof settlementABI>, 'view', 
 export async function signedBundleCalldata(op: BatchArgs[0], calls: readonly TreeCall[], sender: Hex, target: Hex, outerData: Hex) {
   const contract = { address: read('deployment').bundlePoster, abi: bundleABI() } as const;
   const args = [op, padHex(sender, { size: 32 }), padHex(target, { size: 32 }), outerData,
-    calls.map(call => ({ ...call, gas: deliveryGas(call.gas), parent: BigInt(call.parent) }))] as const;
+    calls.map(call => ({ ...call, gas: deliveryGas(call.gas), parent: BigInt(call.parent), callGas: BigInt(call.callGas ?? 0) }))] as const;
   const digest = await ethereum().readContract({ ...contract, functionName: 'composedBundleDigest', args });
   const proof = await signer.sign({ hash: digest });
   return encodeFunctionData({ abi: contract.abi, functionName: 'postComposedBundle', args: [...args, proof] });

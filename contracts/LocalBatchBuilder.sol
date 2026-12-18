@@ -70,6 +70,8 @@ abstract contract LocalRoutes {
         bool success;
         uint32 rollback;
         DeliveryGas gas;
+        // The signed AVM lookup identity. L1 lookups always use zero.
+        uint64 callGas;
     }
 
     function virtualAddress(bytes32 noirApp) public pure returns (address) {
@@ -258,7 +260,7 @@ contract LocalBatchBuilder is LocalRoutes {
             while (parent != 0 && parent != c.parent) parent = calls[parent - 1].parent;
             require(parent == c.parent && c.noirApp != 0 && (c.fromEthereum || c.evmApp.code.length != 0) &&
                 c.data.length >= 4 && c.data.length <= 260 && c.result.length <= 256 &&
-                c.rollback < 1 << 31, "invalid EEZ call row");
+                c.rollback < 1 << 31 && (!c.fromEthereum || c.callGas == 0), "invalid EEZ call row");
             if (parent == 0) {
                 require(c.fromEthereum == op.fromEthereum, "incorrect root direction");
                 ++roots;

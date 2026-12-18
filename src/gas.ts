@@ -1,8 +1,8 @@
 import { MAX_CROSSINGS } from './limits.ts';
 
 // A request sets per-delivery ceilings. A zero in either AVM dimension
-// independently forwards all available gas. The source lookup key stays
-// gas-independent, including on retries and rejected static candidates.
+// independently forwards all available gas. Delivery ceilings never stand
+// in for an observation of remaining gas at the source.
 export type DeliveryGas = { ethereum: number; aztecL2: number; aztecDa: number };
 export const uncapped: DeliveryGas = { ethereum: 0, aztecL2: 0, aztecDa: 0 };
 
@@ -31,14 +31,16 @@ export function sameGas(a: DeliveryGas, b: DeliveryGas) {
 // Depth and preorder call numbers start at one. Resolve the schedule before
 // projecting onto each chain. Each delivery carries only its concrete caps.
 type Overrides = Record<number, Partial<DeliveryGas>>;
-export type GasSchedule = DeliveryGas & { byDepth?: Overrides; byCall?: Overrides };
+export type GasSchedule = DeliveryGas & { identity?: 'observed'; byDepth?: Overrides; byCall?: Overrides };
 type Row = { parent: number | bigint };
 
 export function gasSchedule(input?: unknown): GasSchedule {
   if (input === undefined) return { ...uncapped };
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('Expected a gas object');
-  const { byDepth, byCall, ...defaults } = input as Record<string, unknown>;
+  const { identity, byDepth, byCall, ...defaults } = input as Record<string, unknown>;
   const gas: GasSchedule = deliveryGas(defaults);
+  if (identity !== undefined && identity !== 'observed') throw Error('Expected gas.identity to be observed or omitted');
+  if (identity === 'observed') gas.identity = identity;
   for (const [kind, table] of [['byDepth', byDepth], ['byCall', byCall]] as const) {
     if (table === undefined) continue;
     if (!table || typeof table !== 'object' || Array.isArray(table)) throw Error('Expected a gas.' + kind + ' object');
@@ -75,7 +77,7 @@ function depth(rows: readonly Row[], parent: number | bigint, index: number) {
 }
 
 export function gasAt(schedule: GasSchedule, rows: readonly Row[], parent: Row['parent'], index = rows.length + 1): DeliveryGas {
-  const { byCall, byDepth, ...base } = schedule;
+  const { identity: _, byCall, byDepth, ...base } = schedule;
   return { ...base, ...byDepth?.[depth(rows, parent, index)], ...byCall?.[index] };
 }
 
@@ -90,4 +92,16 @@ export function matchesSchedule(input: unknown, rows: readonly (Row & { gas?: De
   }
   return !Object.keys(schedule.byDepth ?? {}).some(k => Number(k) > maxDepth) &&
     !Object.keys(schedule.byCall ?? {}).some(k => Number(k) > rows.length);
+}
+
+// Check the mined or journaled policy as well as caps. The gas sample is
+// only a key on the Aztec source, never on an Ethereum-originating edge.
+export function matchesTreeGas(input: unknown, rows: readonly (Row & {
+  gas?: DeliveryGas; fromEthereum: boolean; callGas?: string | bigint;
+})[]) {
+  const observed = gasSchedule(input).identity === 'observed';
+  return matchesSchedule(input, rows) && (!observed || rows.some(c => !c.fromEthereum)) && rows.every(c => {
+    const sample = BigInt(c.callGas ?? 0);
+    return observed && !c.fromEthereum ? sample > 0n && sample < 1n << 64n : sample === 0n;
+  });
 }

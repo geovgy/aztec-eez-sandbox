@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { poseidon2Hash } from '@aztec-labs/foundation/crypto/poseidon';
 import { zeroAddress, zeroHash, type Hex } from 'viem';
 import { pack, unpack, callFields } from '../../src/custom-codec.ts';
 import { readComposeFile } from '../../src/compose-file.ts';
-import { deliveryGas, gasAt, gasOptions, gasSchedule, matchesSchedule, treeGasOptions } from '../../src/gas.ts';
+import { deliveryGas, gasAt, gasOptions, gasSchedule, matchesSchedule, matchesTreeGas, treeGasOptions } from '../../src/gas.ts';
 import { program } from '../../src/replies.ts';
 import { discoverTree, type TreeCall } from '../../src/call-tree.ts';
 
@@ -23,6 +24,15 @@ for (const invalid of [-1, 1.5, NaN, 2 ** 32, true, '100', null]) {
   assert.throws(() => deliveryGas({ aztecL2: invalid }), /uint32/);
 }
 assert.throws(() => deliveryGas({ gasLeft: 1 }), /Unknown/);
+for (const identity of [0, true, null, "gasleft", '']) assert.throws(() => gasSchedule({ identity }), /gas.identity/);
+const zero = { parent: 0, gas: deliveryGas(), fromEthereum: false };
+const observed = { ...zero, callGas: (1n << 64n) - 1n };
+const policy = { identity: 'observed' };
+assert.ok(matchesTreeGas(policy, [observed, { ...zero, fromEthereum: true }]));
+assert.ok(!matchesTreeGas(policy, [{ ...observed, fromEthereum: true }]));
+assert.ok(!matchesTreeGas(policy, [zero]));
+assert.ok(!matchesTreeGas(policy, [{ ...observed, callGas: 1n << 64n }]));
+assert.ok(!matchesTreeGas({}, [observed]));
 assert.deepEqual(treeGasOptions({ ethereum: 0, byDepth: {}, byCall: {} }), {});
 for (const overrides of [null, false, [], { 0: { ethereum: 1 } }, { 17: { aztecDa: 1 } }, { '01': { aztecL2: 1 } },
   { 1: {} }, { 2: { aztecL2: -1 } }, { 3: { ethereum: 2 ** 32 } }, { 4: { unknown: 1 } }]) {
@@ -43,6 +53,18 @@ assert.ok(!matchesSchedule({ ...schedule, byDepth: { ...schedule.byDepth, 3: { e
 assert.throws(() => matchesSchedule(schedule, [{ ...expanded[0], parent: 1 }]), /parent/);
 const row: TreeCall = { parent: 0, isStatic: true, success: true, fromEthereum: true, evmApp: zeroAddress,
   noirApp: zeroHash, rollback: 0, data: '0x12345678', result: '0x' };
+const outgoing = { ...row, fromEthereum: false };
+const words = [0n, 0n, 0x12345678n, ...pack('0x')];
+const first = await program([outgoing, { ...outgoing, isStatic: false }], true);
+assert.equal(String(first[0][8]), String(await poseidon2Hash([1n, ...words])));
+assert.equal(String(first[1][8]), String(await poseidon2Hash([0n, ...words])));
+const keyed = await program([{ ...outgoing, callGas: '0x300000005' }, { ...outgoing, callGas: '0x300000006' }], true);
+assert.equal(String(keyed[0][8]), String(await poseidon2Hash([1n + 2n * ((3n << 32n) | 5n), ...words])));
+assert.notEqual(String(keyed[0][8]), String(keyed[1][8]));
+assert.equal((keyed[0][27] >> 37n) & 1n, 0n); // Distinct keys never scan one another.
+console.log('PASS zero-key compatibility, observed L2 and DA packing, separate static windows');
+await assert.rejects(program([{ ...row, callGas: '0x1' }], true), /callGas/);
+await assert.rejects(program([{ ...row, fromEthereum: false, callGas: '0x10000000000000000' }], true), /callGas/);
 assert.equal((await program(Array(16).fill(row), true)).length, 16);
 await assert.rejects(program(Array(17).fill(row), true), /row count/);
 const withChunks = (count: number) => ({ ...row, data: ('0x12345678' + 'ff'.repeat(16 * count)) as Hex });

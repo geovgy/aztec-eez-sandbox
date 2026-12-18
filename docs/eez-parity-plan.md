@@ -1,6 +1,6 @@
 # EEZ sandbox parity plan
 
-The v17 sandbox supports public, zero-value nested calls between Ethereum and Aztec. The default profile runs one Aztec rollup, a local ECDSA attester, Aztec’s development verifier and an Anvil builder. The two-node and native-proof profiles are opt-in. The optional ETH adapter remains outside this implementation. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
+The v18 sandbox supports public, zero-value nested calls between Ethereum and Aztec. The default profile runs one Aztec rollup, a local ECDSA attester, Aztec’s development verifier and an Anvil builder. The two-node and native-proof profiles are opt-in. The optional ETH adapter remains outside this implementation. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
 
 ## Implementation order
 
@@ -55,10 +55,10 @@ The sandbox also runs `retry_static_after_remote_write` with and without an earl
 
 ## P1. Gas-aware execution
 
-The default gas cap is zero. A [delivery schedule](../README.md#delivery-gas) can override Ethereum delivery, AVM execution and AVM data availability limits independently at each nesting depth or individual crossing. The composer resolves these caps on the full tree before it projects calls onto each chain. The reference also supports an optional observed-gas mode for L2 outgoing call identity. [Sandbox call builder](../contracts/LocalBatchBuilder.sol) · [EEZ gas and call identity](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CORE_PROTOCOL_SPEC.md#c-action-hash-computation)
+The default gas cap is zero. A [delivery schedule](../README.md#delivery-gas) can override Ethereum delivery, AVM execution and AVM data availability limits independently at each nesting depth or individual crossing. The composer resolves these caps on the full tree before it projects calls onto each chain. Set `gas.identity` to `observed` to include both remaining AVM gas dimensions in outgoing Aztec keys. The router samples execution gas, then DA gas after proxy and policy checks and before hashing. The default and every L1 lookup use zero. [Sandbox call builder](../contracts/LocalBatchBuilder.sol) · [EEZ gas and call identity](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CORE_PROTOCOL_SPEC.md#c-action-hash-computation)
 
 1. Carry the Ethereum delivery cap through simulation, assembly, and trace verification. Match the reference’s distinction between delivery gas and lookup-key gas, including zero-gas lookup modes.
-2. Define how the AVM adapter expresses a destination budget in its native gas dimensions. Decide whether to expose an observed-gas identity mode for Aztec and specify the sampling point before using it as part of a key.
+2. Define how the AVM adapter expresses a destination budget in its native gas dimensions. Verify the observed-gas sampling point with static and mutable nested calls and reject a changed sample in either dimension.
 3. Reproduce gas-shortage behavior for mutable calls and static candidate scans. Budget for rejected candidate callbacks as well as the selected candidate.
 
 Verify zero and nonzero caps, shortages, and a static lookup whose candidate scan runs out of budget before the matching quote. Include the reference’s limits on gas-sensitive outcomes with identical lookup evidence. [Reference call-pattern limits](https://github.com/eez-association/eez-core-protocol/blob/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581/docs/CALL_PATTERN_LIMITS.md)

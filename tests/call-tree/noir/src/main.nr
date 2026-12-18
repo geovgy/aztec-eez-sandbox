@@ -43,6 +43,16 @@ pub contract TreeCounter {
     }
 
     #[external("public")]
+    fn read_gas_bands() {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        let proxy = EthereumProxy::at(self.storage.proxy.read());
+        let low = self.call(proxy.static_call_ethereum(0x57de26a4, [0; 17]));
+        assert((low[0] == 32) & (low[2] == 1), "low gas band changed");
+        let high = self.call(proxy.static_call_ethereum(0x57de26a4, [0; 17]));
+        assert((high[0] == 32) & (high[2] == 2), "high gas band changed");
+    }
+
+    #[external("public")]
     fn static_rate_changes() {
         assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
         let _ = self.internal.read_changing_rates();

@@ -6,12 +6,13 @@ import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { poseidon2Hash } from '@aztec-labs/foundation/crypto/poseidon';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
+import { Gas } from '@aztec-labs/stdlib/gas';
 import { SimulationError } from '@aztec-labs/stdlib/errors';
-import { mergeExecutionPayloads, type ExecutionPayload } from '@aztec-labs/stdlib/tx';
+import { mergeExecutionPayloads, type ExecutionPayload, type PublicSimulationOutput } from '@aztec-labs/stdlib/tx';
 import { type Hex, concatHex, encodeErrorResult, getAddress, parseAbi, toHex } from 'viem';
 import { checkpointWait, ensureSetup, type AztecSession } from './aztec.ts';
 import { children, discardsAztecLogs, MAX_CROSSINGS, rollbackMasks, staticReplyWindows, staticRoot, subtreeEnd, type Inspect, type TreeCall, type UnquotedCall } from './call-tree.ts';
-import { deliveryGas } from './gas.ts';
+import { deliveryGas, type GasSchedule } from './gas.ts';
 import { callFields, pack, unpack } from './custom-codec.ts';
 import { has, read, root, save } from './state.ts';
 import { avmFrames, avmScope, aztecStaticField, matchesAztecCall, verifyAztecTrace, type AvmFrame } from './avm-trace.ts';
@@ -49,7 +50,10 @@ export async function sourceRouter(az: AztecSession, create = false) {
 async function rowHashes(call: UnquotedCall) {
   const { selector, args } = callFields(call.data);
   const result = pack(call.result ?? '0x');
-  const identity = await poseidon2Hash([call.isStatic ? 1n : 0n, BigInt(call.noirApp), BigInt(call.evmApp), selector, ...args]);
+  const callGas = BigInt(call.callGas ?? 0);
+  if (callGas < 0n || callGas >= 1n << 64n || (call.fromEthereum && callGas)) throw Error('Invalid outgoing callGas');
+  const modeAndGas = BigInt(call.isStatic) + 2n * callGas;
+  const identity = await poseidon2Hash([modeAndGas, BigInt(call.noirApp), BigInt(call.evmApp), selector, ...args]);
   const raw = call.aztecRevert ? call.aztecRevert.map(value => BigInt(value)) : result;
   const outcome = [call.success === false ? 0n : 1n, BigInt(raw.length), ...raw, ...Array<bigint>(18 - raw.length).fill(0n)];
   return { identity, resultHash: await poseidon2Hash(outcome), selector, args, result };
@@ -92,7 +96,8 @@ export async function program(calls: readonly UnquotedCall[], settle: boolean) {
   return [...rows, ...Array(MAX_CROSSINGS - rows.length).fill(Array(28).fill(0n))];
 }
 
-export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, apps: ExecutionPayload[] = []) {
+export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, apps: ExecutionPayload[] = [],
+  identity?: GasSchedule['identity']) {
   const router = await sourceRouter(az);
   const finish = await router.methods.finish(BigInt(id)).request();
   const origin = from ?? az.operator;
@@ -101,11 +106,76 @@ export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, 
   const address = BigInt(router.address.toString());
   const build = async (calls: readonly UnquotedCall[], focus = 0, settle = true) => {
     const gas = deliveryGas(calls[0]?.gas);
-    const open = await router.methods.begin(BigInt(id), !from, focus, calls.length, gas.aztecL2, gas.aztecDa,
+    const observed = calls.some(call => BigInt(call.callGas ?? 0) > 0n);
+    const open = await router.methods.begin(BigInt(id), !from, focus + (observed ? 2 ** 31 : 0), calls.length, gas.aztecL2, gas.aztecDa,
       await program(calls, settle)).request();
     return mergeExecutionPayloads([open, ...incoming, ...apps, finish]);
   };
-  const inspect: Inspect = async (calls, focus) => {
+  // A wallet normally estimates with a high ceiling, then signs with a
+  // smaller one. Use the very same entrypoint limits in both executions.
+  const fee = async (calls: readonly UnquotedCall[]) => {
+    if (!calls.some(call => BigInt(call.callGas ?? 0) > 0n)) return undefined;
+    const { txsLimits } = await az.node.getNodeInfo();
+    return { gasSettings: { gasLimits: Gas.from(txsLimits.gas), teardownGasLimits: Gas.empty() } };
+  };
+  // Staging a longer table changes gas consumed by begin. Recompute keys
+  // for each discovery probe, and again on the complete settlement program.
+  // Accept only the prefix through the first changed sample. A miss after
+  // that point can change control flow or be caught by the application.
+  const simulate = async (calls: UnquotedCall[], focus: number, settle: boolean,
+    observe: (output: PublicSimulationOutput) => void, measure: boolean) => {
+    if (measure) {
+      // Distinguish every occurrence while learning its key. Only a full
+      // replay using actual AVM samples can be accepted for signing.
+      calls.forEach((c, i) => { if (!c.fromEthereum) c.callGas = toHex(i + 1); });
+    }
+    const limits = await fee(calls);
+    for (let pass = 0; pass <= MAX_CROSSINGS * 2; ++pass) {
+      const tx = await build(calls, focus, settle);
+      let changed = false;
+      try {
+        await az.withPublicSimulation(output => {
+          if (measure) {
+            // A focused probe can skip earlier static subtrees. Count
+            // occurrences within their real parent, not globally.
+            const positions = new Map<number, number>();
+            for (const log of output.debugLogs) {
+              if (!log.contractAddress.equals(router.address) || !log.message.endsWith('EEZ gas {}') ||
+                  log.fields.length !== 3 || log.fields[0].toBigInt() !== BigInt(id)) continue;
+              const parent = Number(log.fields[1].toBigInt());
+              const pos = positions.get(parent) ?? 0;
+              positions.set(parent, pos + 1);
+              const row = children(calls, parent)[pos]?.call;
+              if (!row || row.fromEthereum) continue;
+              const sample = log.fields[2].toBigInt();
+              if (sample === BigInt(row.callGas!)) continue;
+              row.callGas = toHex(sample);
+              changed = true;
+              return;
+            }
+          }
+          observe(output);
+        }, () => az.wallet.simulateTx(tx, { from: origin, ...(limits && {
+          fee: limits, skipFeeEnforcement: false, skipTxValidation: true,
+        }) }));
+      } catch (error) {
+        if (!changed) throw error;
+      }
+      if (!changed) return;
+    }
+    throw Error('Observed EEZ gas did not stabilize for the complete replay');
+  };
+  // Read-only settlements have no later block candidate. On recovery
+  // replay the recorded keys unchanged before asking the publisher to sign.
+  const verifyObserved = async (calls: TreeCall[], measure = false) => {
+    if (!calls.some(c => !c.fromEthereum)) throw Error('Observed gas requires an outgoing Aztec proxy call');
+    let trace: AvmFrame[] = [];
+    await simulate(calls, 0, true, output => { trace = avmFrames(output.debugLogs); }, measure);
+    verifyAztecTrace(calls, !from, trace, true);
+  };
+  const observeGas = (calls: TreeCall[]) => verifyObserved(calls, true);
+  const inspect: Inspect = async (plan, focus) => {
+    const calls = plan.map(call => ({ ...call }));
     const matchesProbe = (fields: bigint[]) => fields[1] === BigInt(id) &&
       ((fields[0] === 0x45455a06n && fields.length === 24) || (fields[0] === 0x45455a07n && fields.length === 23));
     const probes: bigint[][] = [];
@@ -114,8 +184,7 @@ export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, 
     try {
       // Discover individual occurrences first. Candidate selection on a
       // complete table must not hide a callback we have not quoted yet.
-      const tx = await build(calls, focus, false);
-      await az.withPublicSimulation(output => {
+      await simulate(calls, focus, false, output => {
         trace = avmFrames(output.debugLogs);
         // The node's reported error is the deepest failed call, but the
         // enclosing enqueued call's raw output can retain the probe.
@@ -128,7 +197,7 @@ export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, 
         if (output.revertReason && logs.some(fields => matchesProbe(fields) && fields[2] === BigInt(focus))) {
           output.revertReason.revertData = [];
         }
-      }, () => az.wallet.simulateTx(tx, { from: origin }));
+      }, identity === 'observed');
     } catch (error) {
       failure = error;
       if (process.env.EEZ_DEBUG_TREE && error instanceof SimulationError) {
@@ -193,5 +262,5 @@ export async function aztecTree(az: AztecSession, id: Hex, from?: AztecAddress, 
     if (!from && focus === 0) verifyAztecTrace(calls as readonly TreeCall[], true, trace);
     return { done: true, rollbacks };
   };
-  return { build, inspect };
+  return { build, inspect, fee, observeGas, verifyObserved };
 }

@@ -204,7 +204,7 @@ During setup, `./eez register "$noirApp"` returns the Ethereum proxy for a remot
 
 Use the method and arguments of your **outer Ethereum transaction**. Scripts can save `{ "origin": "ethereum", "to": "...", "data": "0x..." }` and submit it with `./eez compose --file request.json`. To retry the same transaction even if the price has since changed, add `"id"` to the file or pass `--id ID` before the positional target.
 
-Composition requires a version 17 network. Stop an older one with `make network-down`, or set `export EEZ_RUN_DIR="$PWD/.state/v17"` before running `make eez-up` and the subsequent commands. The composer runs the outer call on a disposable fork of Anvil and simulates the discovered proxy calls on Aztec. If discovery succeeds, it stages an ordered bundle on Anvil with the batch posting first and the user's signed application transaction second. The strict local builder keeps the block only if both receipts succeed and the application executes the discovered proxy calls. Otherwise it restores the Anvil snapshot and the Aztec sequencer discards any provisional checkpoint. The receipt’s `ethereumTx` identifies the posting and `applicationTx` identifies the user's call.
+Composition requires a version 18 network. Stop an older one with `make network-down`, or set `export EEZ_RUN_DIR="$PWD/.state/v18"` before running `make eez-up` and the subsequent commands. The composer runs the outer call on a disposable fork of Anvil and simulates the discovered proxy calls on Aztec. If discovery succeeds, it stages an ordered bundle on Anvil with the batch posting first and the user's signed application transaction second. The strict local builder keeps the block only if both receipts succeed and the application executes the discovered proxy calls. Otherwise it restores the Anvil snapshot and the Aztec sequencer discards any provisional checkpoint. The receipt’s `ethereumTx` identifies the posting and `applicationTx` identifies the user's call.
 
 ### Compose an Aztec transaction
 
@@ -216,7 +216,7 @@ During setup, `./eez register "$evmApp"` returns the Aztec proxy for a remote Et
 
 The composer runs the outer Noir method in AVM simulation. Each time a registered proxy requests another result, it quotes the entire Ethereum call sequence at a pinned Anvil block. This lets a returned price determine the next call. In one signed Aztec transaction, the wallet loads the reply table, calls the application directly, and checks that the table was consumed. The application sees the wallet as `msg_sender`. The router answers its proxy calls but does not call the application. The publisher rejects a checkpoint if the bracketed calls fail or the Ethereum results do not match.
 
-Use a version 17 sandbox for direct Aztec composition as well.
+Use a version 18 sandbox for direct Aztec composition as well.
 If your existing Noir entry point authorizes only the source router, update it to authorize the wallet instead. Leave the inbound `eez_receive` router check in place.
 
 Identical static reads can return different values when their callbacks see local writes between the reads. Discovery preserves each occurrence. During settlement, the source tries the same-key replies in order against live read-only callback outcomes, without advancing the mutable lookup window. A caught revert undoes writes in the frame and restores the previous lookup window. Unmatched attempts do not count as additional remote calls or appear in `results`.
@@ -277,11 +277,15 @@ Add an optional top-level `gas` object to a compose file. Its ceilings apply to 
 }
 ```
 
-Replace the address and calldata with the outer application call. Each field is an unsigned 32-bit integer. Omitted and zero fields forward the available gas in that dimension. `ethereum` limits the EVM destination frame. `aztecL2` and `aztecDa` set the AVM execution and data availability allowances separately. The caller still pays for dispatch, its own work and rejected static candidates. Execution can run out of transaction gas even if the final matching candidate would fit in isolation.
+Replace the address and calldata with the outer application call. Each gas ceiling is an unsigned 32-bit integer. Omitted and zero fields forward the available gas in that dimension. `ethereum` limits the EVM destination frame. `aztecL2` and `aztecDa` set the AVM execution and data availability allowances separately. The caller still pays for dispatch, its own work and rejected static candidates. Execution can run out of transaction gas even if the final matching candidate would fit in isolation.
 
 Both maps use one-based indices. Direct crossings have depth 1. Each callback increases depth by one. Call numbers follow discovery order, visiting each subtree before its next sibling. Joint requests use the full tree across all chains. Overrides inherit omitted dimensions from the defaults, then the depth and finally the individual call. An explicit zero removes a limit. For example, the configuration above expects at least three nested crossings and uncaps DA on the third call. An unused index or a different budget on a physically reused reply stops the request before publication. A nested EVM cap must fit within its parent’s remaining allowance after dispatch costs and the reference preflight.
 
-The composer keeps EEZ lookup gas at zero. Aztec has no observed-gas identity mode in this adapter. Delivery budgets are recorded separately and checked during replay and execution. Change the operation ID when changing a nonzero budget. Identical static evidence cannot distinguish every gas-dependent outcome. [Upstream call-pattern limits](lib/eez-core-protocol/docs/CALL_PATTERN_LIMITS.md)
+Lookup gas defaults to zero. Set `"identity": "observed"` inside `gas` to key each outgoing Aztec call by its remaining gas. This setting applies to mutable calls, static reads and retries across the entire request. It requires at least one Aztec-originating crossing. Ethereum lookups always use zero. Delivery limits remain independent of the sample.
+
+The Aztec source router validates the proxy, reads the program policy, then samples remaining execution gas followed by remaining data availability gas just before computing the lookup key. The unsigned 64-bit `callGas` value holds DA in the upper 32 bits and L2 in the lower 32 bits. The composer replays the complete table with the same wallet gas limits used for signing. A changed key, an unstable replay, or a mismatch with the executed AVM trace stops settlement. Ethereum-origin reads without a new checkpoint use the complete simulated trace. The L1 bundle or joint plan commits to the samples.
+
+Use a new operation ID when changing the identity mode or a budget. Identical static evidence cannot distinguish every gas-dependent outcome. [Upstream call-pattern limits](lib/eez-core-protocol/docs/CALL_PATTERN_LIMITS.md)
 
 ### Choose the signing wallet
 

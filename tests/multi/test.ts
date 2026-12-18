@@ -142,7 +142,8 @@ await withRollups(async sessions => {
   };
   const request = async (viaProxy: Hex, amount: number, origin = a) => ({
     id: newId(), origin, to: apps[origin === a ? 0 : 1].noirApp,
-    gas: { ethereum: 600_000, ...(viaProxy === via ? { byDepth: { 2: { aztecL2: 800_000, aztecDa: 10_000 } } } : {}) },
+    gas: { ethereum: 600_000, ...([2, 3].includes(amount) ? { identity: 'observed' as const } : {}),
+      ...(viaProxy === via ? { byDepth: { 2: { aztecL2: 800_000, aztecDa: 10_000 } } } : {}) },
     data: await noirCalldata('forward((Field),u128)', [viaProxy, String(amount)]),
   });
   async function success(proxy: Hex, amount: number, origin = a, extra = 0n) {
@@ -226,6 +227,14 @@ await withRollups(async sessions => {
     const delivered = await success(direct, 3);
     const canonical = read('joint-plan-' + delivered.id);
     assert.equal(canonical.calls[0].target.address, apps[1].noirApp);
+    assert.ok(BigInt(canonical.calls[0].callGas) > 0n);
+    const wrongGas = structuredClone(canonical);
+    wrongGas.calls[0].callGas = toHex(BigInt(wrongGas.calls[0].callGas) + 1n);
+    assert.notEqual(jointCommitment(wrongGas), delivered.commitment);
+    await assert.rejects(publishJoint(sessions, wrongGas), /Operation ID conflict/);
+    delete wrongGas.calls[0].callGas;
+    await assert.rejects(publishJoint(sessions, wrongGas), /Invalid joint gas schedule/);
+    console.log('PASS joint direct delivery committed the observed source gas and rejects changed or missing observations');
     const variant = structuredClone(canonical);
     variant.sender = mixed(variant.sender);
     variant.to = mixed(variant.to);
@@ -265,6 +274,8 @@ await withRollups(async sessions => {
       const { calls } = read('joint-plan-' + routed.id);
       assert.equal(calls[0].target.address.toLowerCase(), relay.toLowerCase());
       assert.equal(calls[1].source.address.toLowerCase(), helper.toLowerCase());
+      assert.ok(BigInt(calls[0].callGas) > 0n);
+      assert.equal(calls[1].callGas, undefined);
       assert.deepEqual(calls[1].gas, { ethereum: 600_000, aztecL2: 800_000, aztecDa: 10_000 });
       const changed = structuredClone(read('joint-plan-' + routed.id));
       changed.calls[1].gas.aztecDa++;

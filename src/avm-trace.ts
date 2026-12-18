@@ -194,6 +194,9 @@ export function verifyAztecTrace(tree: readonly TreeCall[], fromEthereum: boolea
     expected.forEach(({ call, id }, i) => {
       const hit = observed[i];
       const selected = Number(hit.output?.[18]);
+      if (hit.output?.[19] !== BigInt(call.callGas ?? 0)) {
+        throw Error('Aztec outgoing lookup gas changed at EEZ row ' + id);
+      }
       const physical = call.replayOf ?? id;
       const options = windows.get(physical)?.candidates ?? [];
       const attempts = hit.children.filter(isCandidate);

@@ -11,6 +11,8 @@ export type CallIdentity = {
   rollupId?: number;
   fromEthereum: boolean;
   gas?: DeliveryGas;
+  // Remaining DA (high uint32) and L2 (low uint32) at SourceRouter.resolve.
+  callGas?: Hex;
   noirApp: Hex;
   evmApp: Address;
   data: Hex;
@@ -53,7 +55,7 @@ export function staticReplyWindows(plan: readonly UnquotedCall[]) {
       if (prior.parent === call.parent && !prior.isStatic && prior.success &&
           (prior.rollback & call.rollback) === prior.rollback) afterWrite = prior.replayOf ?? j + 1;
     }
-    const key = [call.parent, afterWrite, call.noirApp, call.evmApp, call.data].join('/').toLowerCase();
+    const key = [call.parent, afterWrite, call.noirApp, call.evmApp, call.data, call.callGas ?? '0x0'].join('/').toLowerCase();
     const candidates = groups.get(key) ?? [];
     if (call.replayOf === undefined) candidates.push(i + 1);
     groups.set(key, candidates);

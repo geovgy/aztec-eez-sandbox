@@ -1,7 +1,7 @@
 import { recoverBundleApplication, verifyRequestInput, type RequestIdentity } from './settled-request.ts';
 import { recoverRevertedRead, recoverStaticRead, submitSignedRead } from './static-read.ts';
 import { hexBytes, noirAddress } from './custom-codec.ts';
-import { matchesSchedule } from './gas.ts';
+import { matchesTreeGas } from './gas.ts';
 import { withL1Lock } from './l1-bundle.ts';
 import type { AztecSession } from './aztec.ts';
 import type { Address, Hex, TransactionSerialized } from 'viem';
@@ -210,7 +210,7 @@ export async function existingOperation(az: AztecSession, id: Hex, request: Requ
     fromEthereum: intent.fromEthereum, failAfterReturn: intent.failAfterReturn,
   };
   if (!isDeepStrictEqual(canonicalRequest(original), canonicalRequest(request))) throw Error('Operation ID conflict');
-  if (intent.tree && !matchesSchedule(intent.request.gas, intent.tree)) throw Error('Operation ID conflict (gas schedule)');
+  if (intent.tree && !matchesTreeGas(intent.request.gas, intent.tree)) throw Error('Operation ID conflict (gas schedule)');
   if (sender?.length === 42 && !intent.readAnchor && !intent.bundleSender) {
     throw Error('An Ethereum sender cannot pay for a sequencer-published settlement');
   }

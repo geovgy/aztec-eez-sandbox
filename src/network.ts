@@ -85,7 +85,7 @@ try {
     await once(peer, 'message');
   }
   save('network', {
-    customProtocolVersion: 17,
+    customProtocolVersion: 18,
     highGas: process.env.EEZ_HIGH_GAS === '1',
     sameBlockMockProof: mode !== 'native',
     serialProver: mode !== 'mock' && process.env.EEZ_SERIAL_PROVER === '1',

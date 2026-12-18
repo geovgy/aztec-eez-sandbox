@@ -102,8 +102,8 @@ export async function registerProxy(az: AztecSession, noir: string) {
 }
 
 export function requireDiscovery() {
-  if (read('network').customProtocolVersion !== 17) {
-    throw Error('EEZ routes require a version 17 sandbox. Start a fresh network with make network-down eez-up');
+  if (read('network').customProtocolVersion !== 18) {
+    throw Error('EEZ routes require a version 18 sandbox. Start a fresh network with make network-down eez-up');
   }
 }
 
@@ -284,12 +284,13 @@ export async function compose(az: AztecSession, outer: OuterCall, operation?: He
   const request = { to: getAddress(outer.to), data: hexBytes(outer.data, 'outer calldata'), ...treeGasOptions(outer.gas) };
   const existing = await existingOperation(az, id, request, operation !== undefined, bundleSender);
   if (existing.receipt) return existing.receipt;
-  const tree = await aztecTree(az, id);
+  const tree = await aztecTree(az, id, undefined, [], request.gas?.identity);
   let intent = existing.intent;
   if (!intent) {
     const before = await az.node.getBlock('proposed');
     const calls = await withEthereumReplay(request, bundleSender, inspect => discoverTree(true, inspect, tree.inspect, request.gas));
-    if (!('done' in await tree.inspect(calls, 0))) {
+    if (request.gas?.identity === 'observed') await tree.observeGas(calls);
+    else if (!('done' in await tree.inspect(calls, 0))) {
       throw Error('Could not verify the complete Aztec execution');
     }
     if (!before || !(await az.node.getBlock('proposed'))?.hash.equals(before.hash)) {
@@ -302,11 +303,13 @@ export async function compose(az: AztecSession, outer: OuterCall, operation?: He
     save('intent-' + id, intent);
   }
   if (intent.readAnchor) {
+    if (existing.intent && request.gas?.identity === 'observed') await tree.verifyObserved(intent.tree);
     const anchor = { ...intent.readAnchor, checkpoint: BigInt(intent.readAnchor.checkpoint) };
     return submitComposedStaticBundle(anchor, intent.tree, request, bundleSender);
   }
   const tx = await tree.build(intent.tree);
-  await az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from: az.operator, wait: 'NO_WAIT' }));
+  const fee = await tree.fee(intent.tree);
+  await az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from: az.operator, fee, wait: 'NO_WAIT' }));
   return await awaitOutcome(az, id);
 }
 

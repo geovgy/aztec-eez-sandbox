@@ -2,7 +2,7 @@ import { abis } from '../out/demo-abis.ts';
 import { virtualAddress, callFields, pack, noirAddress } from './custom-codec.ts';
 import { ethereum, ethereumAccounts } from './ethereum.ts';
 import { MAX_CROSSINGS } from './call-tree.ts';
-import { matchesSchedule, type GasSchedule } from './gas.ts';
+import { matchesTreeGas, type GasSchedule } from './gas.ts';
 import { encodeAbiParameters, getAddress, zeroAddress, keccak256, padHex, parseAbiParameters, type Address, type Hex } from 'viem';
 import { type CallOutcome, type TreeCall, type UnquotedCall } from './call-tree.ts';
 import { type DeliveryGas } from './gas.ts';
@@ -17,6 +17,7 @@ export type Crossing = {
   data: Hex;
   isStatic: boolean;
   gas: DeliveryGas;
+  callGas?: Hex;
 } & Partial<CallOutcome>;
 export type JointPlan = {
   id: Hex;
@@ -80,6 +81,7 @@ export function project(calls: readonly Crossing[], chain: number) {
     if (p && rows[p - 1].fromEthereum === fromEthereum) throw Error('Unbalanced joint EEZ frame');
     rows.push({ parent: p, fromEthereum, noirApp: noir.address, evmApp, data, isStatic, gas, rollback: 0,
       ...(l1 ? { rollupId: noir.rollup } : {}),
+      ...(!fromEthereum && edge.callGas !== undefined ? { callGas: edge.callGas } : {}),
       ...(result === undefined ? {} : { success, result }) });
     indices.push(rows.length);
   }
@@ -96,13 +98,14 @@ export function jointTree(plan: JointPlan, chain: number): TreeCall[] {
 // cross-rollup trace and outer request in the signed batch's callData.
 export function jointCommitment(plan: JointPlan) {
   return keccak256(encodeAbiParameters(parseAbiParameters(
-    'string,bytes32,uint64,bytes32,bytes32,bytes,(uint64,bytes32)[],(uint32,uint64,bytes32,uint64,bytes32,address,address,bool,bytes,bytes,uint32,uint32,uint32)[]',
-  ), ['eez-joint-v2', plan.id, BigInt(plan.origin), plan.sender, plan.to, plan.data,
+    'string,bytes32,uint64,bytes32,bytes32,bytes,(uint64,bytes32)[],(uint32,uint64,bytes32,uint64,bytes32,address,address,bool,bytes,bytes,uint32,uint32,uint32,uint64)[]',
+  ), ['eez-joint-v3', plan.id, BigInt(plan.origin), plan.sender, plan.to, plan.data,
     plan.roots.map(r => [BigInt(r.rollupId), r.root] as const),
     plan.calls.map(c => {
       if (!c.success || !c.result) throw Error('Cannot commit an incomplete or rejected delivery');
       return [c.parent, BigInt(c.source.rollup), padHex(c.source.address), BigInt(c.target.rollup),
-        padHex(c.target.address), c.source.proxy ?? zeroAddress, c.target.proxy ?? zeroAddress, c.isStatic, c.data, c.result, c.gas.ethereum, c.gas.aztecL2, c.gas.aztecDa] as const;
+        padHex(c.target.address), c.source.proxy ?? zeroAddress, c.target.proxy ?? zeroAddress, c.isStatic, c.data, c.result, c.gas.ethereum, c.gas.aztecL2, c.gas.aztecDa,
+        BigInt(c.callGas ?? 0)] as const;
     })]));
 }
 
@@ -114,7 +117,9 @@ export async function validateJoint(input: JointPlan) {
   if (!ids.includes(plan.origin) || plan.roots.length !== ids.length ||
       ids.some((id, i) => plan.roots[i].rollupId !== id) ||
       !plan.calls.length || plan.calls.length > MAX_CROSSINGS) throw Error('Invalid joint participants');
-  if (!matchesSchedule(plan.gas, plan.calls)) throw Error('Invalid joint gas schedule');
+  if (!matchesTreeGas(plan.gas, plan.calls.map(c => ({ ...c, fromEthereum: c.source.rollup === ETHEREUM })))) {
+    throw Error('Invalid joint gas schedule');
+  }
   const rpc = ethereum();
   let parent = 0;
   for (const [i, c] of plan.calls.entries()) {

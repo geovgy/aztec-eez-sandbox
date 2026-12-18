@@ -138,7 +138,7 @@ async function publish(plan: JointPlan, txs: [Staged, Staged]): Promise<JointRes
   }
   const commitment = jointCommitment(plan);
   const projected = jointTree(plan, ETHEREUM);
-  const tree = projected.map(c => ({ ...c, parent: BigInt(c.parent), gas: c.gas! }));
+  const tree = projected.map(c => ({ ...c, parent: BigInt(c.parent), gas: c.gas!, callGas: BigInt(c.callGas ?? 0) }));
   const updates = anchors.map(a => ({ rollupId: a.rollupId, currentRoot: a.previous, newRoot: a.archive, etherDelta: 0n }));
   const builder = await rpc.readContract({ address: onRollup(origin, () => read('deployment').settlement),
     abi: abis.LocalComposer, functionName: 'builder' });

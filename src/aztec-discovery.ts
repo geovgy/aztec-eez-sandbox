@@ -60,8 +60,8 @@ function noirFields(data: Hex) {
 type AztecCall = { to: Hex; data: Hex };
 
 function requireDirectAztec() {
-  if (!(read('network').customProtocolVersion >= 17)) {
-    throw Error('Composition requires a version 17 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
+  if (!(read('network').customProtocolVersion >= 18)) {
+    throw Error('Composition requires a version 18 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
   }
 }
 
@@ -118,18 +118,20 @@ async function composeAztecRequest(az: AztecSession, request: AztecCall, apps: F
   const appPayloads = apps.length <= APP_MAX_CALLS - 2 ? [payload(apps)] : [
     payload(apps.slice(0, front)), await az.wrapAccountCalls(from, payload(apps.slice(front))),
   ];
-  const tree = await aztecTree(az, id, from, appPayloads);
+  const tree = await aztecTree(az, id, from, appPayloads, bound.gas?.identity);
   let intent = existing.intent;
   if (!intent) {
     const before = await az.node.getBlock('proposed');
     const calls = await withEthereumReplay(undefined, undefined,
       inspect => discoverTree(false, inspect, tree.inspect, bound.gas));
+    if (bound.gas?.identity === 'observed') await tree.observeGas(calls);
     if (!before || !(await az.node.getBlock('proposed'))?.hash.equals(before.hash)) throw Error('Aztec state changed during discovery');
     intent = { id, request: bound, sender, directAztecSender: from.toString(), outer: bound.to, tree: calls,
       fromEthereum: false, result: 0, failAfterReturn: false };
     save('intent-' + id, intent);
   }
   const tx = await tree.build(intent.tree);
-  await az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from, wait: 'NO_WAIT' }), from);
+  const fee = await tree.fee(intent.tree);
+  await az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from, fee, wait: 'NO_WAIT' }), from);
   return await awaitOutcome(az, id);
 }

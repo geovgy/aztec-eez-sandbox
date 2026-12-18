@@ -68,7 +68,9 @@ pub contract SourceRouter {
         assert(operator | ((!from_ethereum) & ((sender == self.storage.user.read()) |
             (sender == self.storage.alternate.read()))), "unexpected composition sender");
         assert((id != 0) & (self.storage.operation.read() == 0), "operation active");
-        assert((count <= MAX_ROWS) & (probe <= count), "invalid tree size");
+        // The high bit opts the entire (signed) program into observed
+        // outgoing gas. The low bits still select a discovery row.
+        assert((count <= MAX_ROWS) & ((probe & 0x7fffffff) <= count), "invalid tree size");
         self.storage.operation.write(id);
         self.storage.initiator.write(sender);
         self.storage.from_ethereum.write(from_ethereum);
@@ -136,7 +138,7 @@ pub contract SourceRouter {
     fn finish(id: Field) {
         assert((id != 0) & (id == self.storage.operation.read())
             & (self.msg_sender() == self.storage.initiator.read()), "unexpected composition end");
-        assert(self.storage.probe.read() == 0, "probe did not reach its result");
+        assert((self.storage.probe.read() & 0x7fffffff) == 0, "probe did not reach its result");
         self.internal.finish_outgoing(0);
         assert(self.storage.cursor.read() == self.storage.count.read() + 1, "unused EEZ entries");
         self.storage.operation.write(0);
@@ -212,7 +214,7 @@ pub contract SourceRouter {
     #[internal("public")]
     fn walk_children(parent: u32, end: u32, active: u32) {
         let mut index = self.storage.cursor.read();
-        let focus = self.storage.probe.read();
+        let focus = (self.storage.probe.read() & 0x7fffffff);
         for _ in 0..MAX_ROWS {
             if index >= end { break; }
             let meta = self.storage.rows.at(index * WIDTH).read() as u128;
@@ -306,7 +308,7 @@ pub contract SourceRouter {
 
     #[internal("public")]
     fn verify_result(index: u32, meta: u128, outcome: [Field; 20]) {
-        if self.storage.probe.read() == index {
+        if (self.storage.probe.read() & 0x7fffffff) == index {
             let probe = [0x45455a07, self.storage.operation.read(), index as Field].concat(outcome);
             // AVM can report the original child revert instead of this
             // synthetic assertion. Simulation debug logs retain the probe.
@@ -368,7 +370,7 @@ pub contract SourceRouter {
     #[internal("public")]
     fn read_tree(first: u32) {
         let end = self.internal.field_at(first, 1) as u32;
-        let focus = self.storage.probe.read();
+        let focus = (self.storage.probe.read() & 0x7fffffff);
         if (focus >= first) & (focus <= end) {
             let meta = self.storage.rows.at(focus * WIDTH).read() as u128;
             assert(((meta >> 10) & 1) == 1, "invalid static probe");
@@ -455,15 +457,26 @@ pub contract SourceRouter {
     }
 
     #[external("public")]
-    fn resolve(source: AztecAddress, target: Field, selector: u32, args: [Field; 17], is_static: bool) -> (bool, [Field; 17], u32) {
+    fn resolve(source: AztecAddress, target: Field, selector: u32, args: [Field; 17], is_static: bool) -> (bool, [Field; 17], u32, u64) {
         let id = self.storage.operation.read();
         assert((target != 0) & (id != 0) & (target == self.storage.destinations.at(self.msg_sender()).read()),
             "unexpected proxy or operation");
+        // Match EEZL2's hash point in both modes. Validate the proxy and
+        // read the policy first, then sample L2 followed by DA immediately
+        // before forming the key. No value transfer occurs in this adapter.
+        let observed = (self.storage.probe.read() >> 31) == 1;
+        let call_gas = if observed {
+            let l2 = self.context.l2_gas_left();
+            let da = self.context.da_gas_left();
+            (l2 as u64) | ((da as u64) << 32)
+        } else { 0 };
         let call = [source.to_field(), target, selector as Field].concat(args);
-        let key = poseidon2_hash([is_static as Field].concat(call));
-        if avm::is_static_call() {
+        let key = poseidon2_hash([is_static as Field + 2 * call_gas as Field].concat(call));
+        let read_only = avm::is_static_call();
+        let parent = if read_only { self.storage.static_scope.read() } else { self.storage.scope.read() };
+        if observed { debug_log_format("EEZ gas {}", [id, parent as Field, call_gas as Field]); }
+        if read_only {
             assert(is_static, "mutable reply inside static Aztec scope");
-            let parent = self.storage.static_scope.read();
             assert(parent > 0, "missing static EEZ scope");
             let end = self.internal.field_at(parent, 1) as u32;
             let mut match_index = 0;
@@ -479,9 +492,8 @@ pub contract SourceRouter {
                 assert(false, probe);
             }
             assert(self.internal.field_at(match_index, 4) == 1, "unquoted static reply");
-            (self.internal.field_at(match_index, 8) == 1, self.internal.bytes_at(match_index), match_index)
+            (self.internal.field_at(match_index, 8) == 1, self.internal.bytes_at(match_index), match_index, call_gas)
         } else {
-            let parent = self.storage.scope.read();
             // Skipping stale plan rows must not move the live lookup window.
             // AVM rolls this position back together with the enclosing writes.
             let after_write = self.storage.mutable_position.read() as Field;
@@ -531,7 +543,7 @@ pub contract SourceRouter {
                 }
                 assert(self.internal.field_at(index, 4) == 1, "unquoted Ethereum reply");
             }
-            (self.internal.field_at(selected, 8) == 1, self.internal.bytes_at(selected), selected)
+            (self.internal.field_at(selected, 8) == 1, self.internal.bytes_at(selected), selected, call_gas)
         }
     }
 

@@ -49,7 +49,7 @@ if [[ ! -s "$run_dir/active/network.json" ]]; then echo 'Node has not reached re
 node --input-type=module -e '
   import { read } from "./src/state.ts";
   const n = read("network");
-  if (n.customProtocolVersion !== 17 || n.proofMode !== (process.env.EEZ_PROOF_MODE ?? "mock")) {
+  if (n.customProtocolVersion !== 18 || n.proofMode !== (process.env.EEZ_PROOF_MODE ?? "mock")) {
     throw Error("Incompatible active network or proof mode. Run make network-down before restarting.");
   }
 '
