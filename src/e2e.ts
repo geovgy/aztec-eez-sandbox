@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { publicationWaitMs } from './proof-config.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import {
@@ -9,6 +10,8 @@ import {
   multicall3Abi,
 } from 'viem';
 import { aztec } from './aztec.ts';
+import { verifyEpoch } from './epoch-verifier.ts';
+import { verifyTiming } from '../tests/proof/measure.ts';
 import { ethereum, evmWallet, settlementABI, nativeABI } from './ethereum.ts';
 import {
   values,
@@ -24,7 +27,8 @@ const az = await aztec(),
   d = read('deployment');
 const logEvent = getAbiItem({ abi: settlementABI(), name: 'Settled' });
 const aggregateABI = multicall3Abi.filter((item) => item.name === 'aggregate3');
-const sameBlockMockProof = read('network').sameBlockMockProof === true;
+const nativeProof = read('network').proofMode === 'native';
+const sameBlockProof = nativeProof || read('network').sameBlockMockProof === true;
 const provenTip = (blockNumber?: bigint) => rpc.readContract({
   address: d.native, abi: RollupAbi, functionName: 'getProvenCheckpointNumber', blockNumber,
 });
@@ -61,7 +65,7 @@ try {
       })
       .find(
         (items) =>
-          items.length === (sameBlockMockProof ? 3 : 2) &&
+          items.length === (sameBlockProof ? 3 : 2) &&
           items.at(-1)?.target.toLowerCase() === d.settlement.toLowerCase(),
       );
     assert.ok(
@@ -73,14 +77,33 @@ try {
       bundle.every((item) => item.allowFailure === false),
       'all inner calls must be mandatory',
     );
-    if (sameBlockMockProof) {
+    if (sameBlockProof) {
       assert.equal(bundle[1].target.toLowerCase(), d.native.toLowerCase());
       const proof = decodeFunctionData({ abi: RollupAbi, data: bundle[1].callData });
       assert.ok(proof.functionName === 'submitEpochRootProof');
       assert.equal(proof.args[0].end, BigInt(success.checkpoint));
-      assert.ok(Number.isInteger(success.mockProofLogIndex));
+      assert.ok(Number.isInteger(nativeProof ? success.nativeProofLogIndex : success.mockProofLogIndex));
+      assert.equal(proof.args[0].proof !== '0x', nativeProof);
+      const { proofMode, epochVerifier, domain, proofWindowMs } = read('network');
+      if (proofMode === 'simulate' || nativeProof) {
+        const record = read('proof-' + success.archive);
+        const epoch = proof.args[0];
+        assert.equal(record.mode, proofMode);
+        assert.equal(record.checkpoint, Number(success.checkpoint));
+        assert.equal(record.previous, epoch.args.previousArchive);
+        assert.equal(record.archive, epoch.args.endArchive);
+        assert.equal(record.window, proofWindowMs);
+        assert.ok(record.elapsedMs > 0 && record.elapsedMs < proofWindowMs);
+        assert.equal(!!record.evidence, nativeProof);
+        verifyTiming(await rpc.getBlock({ blockNumber: BigInt(success.ethereumBlock) }), [record]);
+        if (nativeProof) {
+          assert.equal(record.evidence.proof, epoch.proof);
+          await verifyEpoch(epochVerifier, domain, record.evidence);
+        }
+        console.log('PASS', proofMode, 'epoch output matches sealed and mined archives in', record.elapsedMs, 'ms');
+      }
       assert.equal(await provenTip(BigInt(success.ethereumBlock)), BigInt(success.checkpoint));
-      console.log('PASS checkpoint', success.checkpoint, 'mock-proven and settled in L1 transaction', tx.hash);
+      console.log('PASS checkpoint', success.checkpoint, nativeProof ? 'proven and settled in L1 transaction' : 'mock-proven and settled in L1 transaction', tx.hash);
     }
     console.log(
       'PASS synchronous call, returned value, and strict checkpoint grouping',
@@ -91,7 +114,7 @@ try {
 
   for (const direction of [true, false]) {
     const before = await values(az);
-    const provenBefore = direction && sameBlockMockProof ? await provenTip() : undefined;
+    const provenBefore = direction && sameBlockProof ? await provenTip() : undefined;
     const failed = await runOperation(az, direction, { failAfterReturn: true });
     assert.equal(failed.status, 'reverted');
     assert.deepEqual(await values(az), before);
@@ -108,9 +131,10 @@ try {
     );
     if (direction) {
       const attempt = read('attempt-' + failed.id);
+      if (!has('bundle-error-' + failed.id)) assert.equal(failed.reason, 'Native checkpoint proposal rejected');
       if (provenBefore !== undefined) {
         assert.equal(BigInt(attempt.checkpoint), provenBefore + 1n);
-        assert.equal(await provenTip(), provenBefore, 'a failed EEZ settlement must also roll back the mock proof');
+        assert.equal(await provenTip(), provenBefore, 'a failed EEZ settlement must also roll back the epoch proof');
       }
       const tip = await rpc.readContract({
         address: d.native,
@@ -193,7 +217,8 @@ try {
   // Hand off immediately after broadcast. No process has written a receipt when both nodes commit.
   const submitted = await runOperation(az, true, { submitOnly: true });
   const id = submitted.id;
-  for (let i = 0; i < 180; i++) {
+  const deadline = Date.now() + publicationWaitMs();
+  while (Date.now() < deadline) {
     const l2 = await az.node.getTxReceipt(TxHash.fromString(submitted.aztecTx));
     if (['checkpointed', 'proven', 'finalized'].includes(l2.status)) break;
     await sleep(300);

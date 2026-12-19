@@ -1,5 +1,7 @@
 use aztec::macros::aztec;
 
+pub mod buffer;
+
 #[aztec]
 pub contract EthereumProxy {
     use eez_discovery::SourceRouter;
@@ -25,7 +27,7 @@ pub contract EthereumProxy {
 
     #[external("public")]
     fn call_ethereum(selector: u32, args: [Field; 17]) -> [Field; 17] {
-        let (success, result, _) = self.call(SourceRouter::at(self.storage.router.read()).resolve(
+        let (success, result, _, _) = self.call(SourceRouter::at(self.storage.router.read()).resolve(
             self.msg_sender(), self.storage.target.read(), selector, args, false));
         if !success { avm::revert([0x45455a08].concat(result)); }
         result
@@ -33,7 +35,7 @@ pub contract EthereumProxy {
 
     #[external("public")]
     fn static_call_ethereum(selector: u32, args: [Field; 17]) -> [Field; 17] {
-        let (success, result, _) = self.call(SourceRouter::at(self.storage.router.read()).resolve(
+        let (success, result, _, _) = self.call(SourceRouter::at(self.storage.router.read()).resolve(
             self.msg_sender(), self.storage.target.read(), selector, args, true));
         if !success { avm::revert([0x45455a08].concat(result)); }
         result
@@ -41,14 +43,14 @@ pub contract EthereumProxy {
 
     #[external("public")]
     fn try_call_ethereum(selector: u32, args: [Field; 17]) -> (bool, [Field; 17]) {
-        let (success, result, _) = self.call(SourceRouter::at(self.storage.router.read()).resolve(
+        let (success, result, _, _) = self.call(SourceRouter::at(self.storage.router.read()).resolve(
             self.msg_sender(), self.storage.target.read(), selector, args, false));
         (success, result)
     }
 
     #[external("public")]
     fn try_static_call_ethereum(selector: u32, args: [Field; 17]) -> (bool, [Field; 17]) {
-        let (success, result, _) = self.call(SourceRouter::at(self.storage.router.read()).resolve(
+        let (success, result, _, _) = self.call(SourceRouter::at(self.storage.router.read()).resolve(
             self.msg_sender(), self.storage.target.read(), selector, args, true));
         (success, result)
     }

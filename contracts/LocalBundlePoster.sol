@@ -56,8 +56,7 @@ contract LocalBundlePoster {
         LocalRoutes.TreeCall[] calldata calls, bytes calldata proof) external
     {
         ProofSystemBatchPerVerificationEntries memory b = bundle(op, sender, target, outerData, calls);
-        require(nativeRollup.getPendingCheckpointNumber() == op.checkpoint && nativeRollup.archiveAt(op.checkpoint) == op.archive,
-            "checkpoint mismatch");
+        composer.checkTip(op.checkpoint, op.archive);
         bool advances = !op.fromEthereum;
         for (uint256 i; !advances && i < calls.length; ++i) {
             LocalRoutes.TreeCall calldata c = calls[i];

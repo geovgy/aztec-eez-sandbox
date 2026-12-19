@@ -1,9 +1,12 @@
 import { recoverBundleApplication, verifyRequestInput, type RequestIdentity } from './settled-request.ts';
 import { recoverRevertedRead, recoverStaticRead, submitSignedRead } from './static-read.ts';
+import { hexBytes, noirAddress } from './custom-codec.ts';
+import { matchesTreeGas } from './gas.ts';
 import { withL1Lock } from './l1-bundle.ts';
 import type { AztecSession } from './aztec.ts';
 import type { Address, Hex, TransactionSerialized } from 'viem';
 import { randomBytes } from 'node:crypto';
+import { publicationWaitMs } from './proof-config.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { getAbiItem, padHex, toHex, parseEventLogs, parseTransaction, recoverTransactionAddress } from 'viem';
@@ -114,10 +117,11 @@ async function recoverAtHead(az: Pick<AztecSession, 'node'>, id: Hex, includeMin
     throw Error(
       'Native checkpoint and EEZ settlement are missing from the same receipt',
     );
-  const mockProof = parseEventLogs({ abi: RollupAbi, eventName: 'L2ProofVerified', logs: nativeLogs })
+  const epochProof = parseEventLogs({ abi: RollupAbi, eventName: 'L2ProofVerified', logs: nativeLogs })
     .find(event => event.args.checkpointNumber === a.checkpoint);
-  if (read('network').sameBlockMockProof && !mockProof)
-    throw Error('Missing native mock proof for the settled checkpoint in the same receipt');
+  const nativeProof = read('network').proofMode === 'native';
+  if ((read('network').sameBlockMockProof || nativeProof) && !epochProof)
+    throw Error('Missing epoch proof for the settled checkpoint in the same receipt');
   if (!['checkpointed', 'proven', 'finalized'].includes(l2.status))
     return undefined;
   if (!l2.hasExecutionSucceeded())
@@ -131,7 +135,8 @@ async function recoverAtHead(az: Pick<AztecSession, 'node'>, id: Hex, includeMin
     aztecTx: a.aztecTx,
     aztecBlock: Number(l2.blockNumber),
     checkpoint: a.checkpoint.toString(),
-    ...(mockProof && { mockProofLogIndex: mockProof.logIndex }),
+    ...(epochProof && (nativeProof
+      ? { nativeProofLogIndex: epochProof.logIndex } : { mockProofLogIndex: epochProof.logIndex })),
     archive: a.archive,
     ...await recoverBundleApplication(receipt, id),
   };
@@ -189,13 +194,23 @@ export async function resumeSubmitted(az: AztecSession, id: Hex) {
   }
 }
 
+function canonicalRequest(request: RequestIdentity) {
+  // Older call lists kept mixed-case bytes32 targets inside ABI-encoded
+  // data. Compare the same bytes without weakening any other ID binding.
+  if (request && 'to' in request && request.to.length === 66) {
+    return { ...request, to: noirAddress(request.to), data: hexBytes(request.data, 'Aztec request data') };
+  }
+  return request;
+}
+
 export async function existingOperation(az: AztecSession, id: Hex, request: RequestIdentity, suppliedId: boolean, sender?: Hex) {
   if (!has('intent-' + id)) return { receipt: await reconcileMissingIntent(az, id, request, suppliedId, sender) };
   const intent = read('intent-' + id);
   const original = intent.route || intent.calls || intent.tree ? intent.request : {
     fromEthereum: intent.fromEthereum, failAfterReturn: intent.failAfterReturn,
   };
-  if (!isDeepStrictEqual(original, request)) throw Error('Operation ID conflict');
+  if (!isDeepStrictEqual(canonicalRequest(original), canonicalRequest(request))) throw Error('Operation ID conflict');
+  if (intent.tree && !matchesTreeGas(intent.request.gas, intent.tree)) throw Error('Operation ID conflict (gas schedule)');
   if (sender?.length === 42 && !intent.readAnchor && !intent.bundleSender) {
     throw Error('An Ethereum sender cannot pay for a sequencer-published settlement');
   }
@@ -296,7 +311,8 @@ export async function runOperation(
   return await awaitOutcome(az, id);
 }
 export async function awaitOutcome(az: AztecSession, id: Hex, { settledOnly = false } = {}) {
-  for (let i = 0; i < 180; i++) {
+  const deadline = Date.now() + publicationWaitMs();
+  while (Date.now() < deadline) {
     const recovered = await recover(az, id);
     if (recovered) return recovered;
     if (!settledOnly && has('failed-' + id))

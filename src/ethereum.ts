@@ -3,17 +3,21 @@ import { mnemonicToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 import { read, artifact } from './state.ts';
 import type { BatchLeg } from './custom.ts';
+import { deliveryGas } from './gas.ts';
 import type { TreeCall } from './call-tree.ts';
 
 export const multicall = '0xcA11bde05977b3631167028862bE2a173976CA11';
 const mnemonic = 'test test test test test test test test test test test junk';
-export const deployer = mnemonicToAccount(mnemonic);
-export const signer = mnemonicToAccount(mnemonic, { addressIndex: 4 });
+// The local verifier keys do not need ETH. Additional rollups can use
+// signing-only accounts beyond the 20 prefunded Anvil addresses.
+export const sandboxSigner = (addressIndex: number) => mnemonicToAccount(mnemonic, { addressIndex });
+export const deployer = sandboxSigner(0);
+export const signer = sandboxSigner(4);
 export const user = deployer;
 // setupLocalNetwork starts Anvil with its 20 funded development accounts.
 let sandboxAccounts: ReturnType<typeof mnemonicToAccount>[] | undefined;
 export function ethereumAccounts() {
-  return sandboxAccounts ??= Array.from({ length: 20 }, (_, addressIndex) => mnemonicToAccount(mnemonic, { addressIndex }));
+  return sandboxAccounts ??= Array.from({ length: 20 }, (_, addressIndex) => sandboxSigner(addressIndex));
 }
 
 export function ethereumAccount(sender: string = user.address) {
@@ -64,7 +68,7 @@ type BatchArgs = ContractFunctionArgs<ReturnType<typeof settlementABI>, 'view', 
 export async function signedBundleCalldata(op: BatchArgs[0], calls: readonly TreeCall[], sender: Hex, target: Hex, outerData: Hex) {
   const contract = { address: read('deployment').bundlePoster, abi: bundleABI() } as const;
   const args = [op, padHex(sender, { size: 32 }), padHex(target, { size: 32 }), outerData,
-    calls.map(call => ({ ...call, parent: BigInt(call.parent) }))] as const;
+    calls.map(call => ({ ...call, gas: deliveryGas(call.gas), parent: BigInt(call.parent), callGas: BigInt(call.callGas ?? 0) }))] as const;
   const digest = await ethereum().readContract({ ...contract, functionName: 'composedBundleDigest', args });
   const proof = await signer.sign({ hash: digest });
   return encodeFunctionData({ abi: contract.abi, functionName: 'postComposedBundle', args: [...args, proof] });

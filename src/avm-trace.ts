@@ -7,6 +7,7 @@ import type { TxEffect } from '@aztec-labs/stdlib/tx';
 import { children, rollbackMasks, staticReplyWindows, staticRoot, type TreeCall, type UnquotedCall } from './call-tree.ts';
 import { callFields, pack } from './custom-codec.ts';
 import { has, read } from './state.ts';
+import { proofMode, proverId } from './proof-config.ts';
 
 const tracing = new AsyncLocalStorage<boolean>();
 export const withAvmTrace = <T>(run: () => T) => tracing.run(true, run);
@@ -66,7 +67,7 @@ export function avmFrames(logs: DebugLog[]) {
 
 // The public function selectors for the native router ABI. Dispatch still
 // uses the ordinary Aztec contracts, not a discovery-only application API.
-const deliver = 0x07016c1an; // deliver_tree(u32,Field,Field,u32,[Field;17])
+const deliver = 0x279b5453n; // deliver_tree(u32,Field,Field,u32,[Field;17],u32,u32)
 const resolve = 0xc52e0b93n; // resolve((Field),Field,u32,[Field;17],bool)
 const staticCandidate = 0xa80e41bbn; // check_static_candidate(u32)
 export const aztecStaticField = 21;
@@ -120,6 +121,12 @@ function candidateIntent(hash: string): TraceIntent | undefined {
 }
 
 export function candidateTraceConfig(hash: string, config: PublicSimulatorConfig) {
+  // A proving sequencer also needs AVM hints for ordinary txs such as
+  // deployments. Use the same prover id in the VM and recursive circuits.
+  if (building.getStore() && proofMode() !== 'mock') {
+    config = PublicSimulatorConfig.from({ ...config, proverId: proverId.toField(),
+      collectHints: true, collectPublicInputs: true });
+  }
   if (!candidateIntent(hash)) return config;
   return PublicSimulatorConfig.from({ ...config, collectCallMetadata: true,
     collectionLimits: CollectionLimitsConfig.from({ ...config.collectionLimits,
@@ -144,7 +151,14 @@ export function verifyAztecTrace(tree: readonly TreeCall[], fromEthereum: boolea
       candidate = Number(frame.data[1]);
       checking &&= frame.output[0] === 1n;
     }
-    if (checking && frame.address === inbound && frame.data[0] === deliver) deliveries.push({ frame, candidate });
+    if (frame.address === inbound && frame.data[0] === deliver) {
+      // Include rejected candidate attempts in the budget check.
+      const gas = tree[Number(frame.data[1]) - 1]?.gas;
+      if (frame.data[22] !== BigInt(gas?.aztecL2 ?? 0) || frame.data[23] !== BigInt(gas?.aztecDa ?? 0)) {
+        throw Error('Aztec delivery gas changed');
+      }
+      if (checking) deliveries.push({ frame, candidate });
+    }
     frame.children.forEach(child => walk(child, candidate, checking));
   };
   trace.forEach(frame => walk(frame));
@@ -165,7 +179,7 @@ export function verifyAztecTrace(tree: readonly TreeCall[], fromEthereum: boolea
       physical = candidate + physical - root;
     }
     if (frame.reverted === call.success || !equal([deliver, BigInt(physical), BigInt(call.noirApp),
-      BigInt(call.evmApp), selector, ...args], frame.data) || !equal(outcome, frame.output)) {
+      BigInt(call.evmApp), selector, ...args, BigInt(call.gas?.aztecL2 ?? 0), BigInt(call.gas?.aztecDa ?? 0)], frame.data) || !equal(outcome, frame.output)) {
       throw Error('Aztec delivery or outcome changed at EEZ row ' + id);
     }
   }
@@ -180,6 +194,9 @@ export function verifyAztecTrace(tree: readonly TreeCall[], fromEthereum: boolea
     expected.forEach(({ call, id }, i) => {
       const hit = observed[i];
       const selected = Number(hit.output?.[18]);
+      if (hit.output?.[19] !== BigInt(call.callGas ?? 0)) {
+        throw Error('Aztec outgoing lookup gas changed at EEZ row ' + id);
+      }
       const physical = call.replayOf ?? id;
       const options = windows.get(physical)?.candidates ?? [];
       const attempts = hit.children.filter(isCandidate);

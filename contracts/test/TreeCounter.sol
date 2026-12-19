@@ -2,6 +2,7 @@
 pragma solidity 0.8.34;
 
 interface ITreeCounter {
+    function echo(bytes32[8] calldata input) external view returns (bytes32[8] memory);
     function step(uint32 hops, uint256 deadline) external returns (uint256);
     function peek(uint32 hops) external view returns (uint256);
     function failAfterCallback(uint32 hops) external;
@@ -23,6 +24,61 @@ contract TreeCounter is ITreeCounter {
     function bind(address proxy) external {
         require(msg.sender == owner && peer == address(0), "invalid binding");
         peer = proxy;
+    }
+
+    function echo(bytes32[8] calldata input) external view returns (bytes32[8] memory) {
+        return ITreeCounter(peer).echo(input);
+    }
+
+    function echoPayload(bytes calldata payload, bool fail) external {
+        (bool ok, bytes memory result) = peer.call(abi.encodePacked(fail ? bytes4(0xcf3e507b) : this.echo.selector, payload));
+        require(ok != fail && keccak256(result) == keccak256(payload), "wide response changed");
+    }
+
+    // Reflect every byte after the selector without adding ABI offsets.
+    function echoRaw() external pure {
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            let size := sub(calldatasize(), 4)
+            calldatacopy(ptr, 4, size)
+            return(ptr, size)
+        }
+    }
+
+    function longArgument() external {
+        (bool ok,) = peer.call(new bytes(501));
+        require(ok);
+    }
+
+    function longOutput(bool fail) external pure {
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            if fail { revert(ptr, 497) }
+            return(ptr, 497)
+        }
+    }
+
+    function largeOuter() external returns (uint256) {
+        uint256 start = gasleft();
+        while (start - gasleft() < 11_000_000) {}
+        return ITreeCounter(peer).step(0, type(uint64).max);
+    }
+
+    function fillSlots(bool write, uint8 chunks) external {
+        for (uint256 i; i < 14; ++i) ITreeCounter(peer).peek(0);
+        bytes32[8] memory data;
+        // step contributes one nonzero chunk for its deadline.
+        uint256 echoChunks = write ? chunks - 1 : chunks;
+        for (uint256 i; i < echoChunks; ++i) {
+            data[i / 2] |= bytes32(uint256(type(uint128).max) << (i % 2 * 128));
+        }
+        ITreeCounter(peer).echo(data);
+        if (write) ITreeCounter(peer).step(0, type(uint64).max);
+        else ITreeCounter(peer).peek(0);
+    }
+
+    function readMany(uint8 count) external view returns (uint256 result) {
+        for (uint256 i; i < count; ++i) result += ITreeCounter(peer).peek(0);
     }
 
     function step(uint32 hops, uint256 deadline) external returns (uint256) {

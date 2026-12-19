@@ -3,14 +3,17 @@ import { join } from 'node:path';
 import { BatchCall, Contract } from '@aztec-labs/aztec.js/contracts';
 import { APP_MAX_CALLS } from '@aztec-labs/entrypoints/encoding';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { loadContractArtifact } from '@aztec-labs/stdlib/abi';
 import { decodeAbiParameters, getAddress, type Hex, parseAbiParameters } from 'viem';
-import { type AztecSession, checkpointWait } from './aztec.ts';
+import { type AztecSession, checkpointWait, ensureSetup, setupBlock } from './aztec.ts';
 import { submitComposedStaticBundle, submitStaticRead } from './static-read.ts';
 import { deployer, ethereum, ethereumAccount, evmWallet, settlementABI, user } from './ethereum.ts';
-import { artifact, has, read, root, save } from './state.ts';
+import { artifact, has, read, root, save, rollupId } from './state.ts';
 import { awaitOutcome, existingOperation, newId } from './operations.ts';
 import { withEthereumReplay, type OuterCall } from './discovery.ts';
+import { gasOptions, treeGasOptions, deliveryGas, type DeliveryGas } from './gas.ts';
+import { CUSTOM_PROTOCOL_VERSION } from './limits.ts';
 import { discoverTree } from './call-tree.ts';
 import { routeCallback, type CustomIdentity } from './settled-request.ts';
 import { callFields, hexBytes, noirAddress, pack, pair, type Route, senderAddress, unpack, virtualAddress } from './custom-codec.ts';
@@ -23,22 +26,38 @@ const routerArtifact = () =>
   )));
 
 export async function enableCustom(az: AztecSession) {
-  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(read('network').customProtocolVersion)) {
-    throw Error(
-      'This network predates custom routing. Start a fresh network with EEZ_RUN_DIR=.state/custom make eez-up',
-    );
-  }
+  requireDiscovery();
+  const deployment = read('deployment');
   if (!has('custom')) {
-    const { contract } = await Contract.deploy(az.wallet, routerArtifact(), [az.operator, az.user, az.alternate])
-      .send({ from: az.operator, wait: checkpointWait });
-    save('custom', { router: contract.address.toString() });
+    const deploy = Contract.deploy(az.wallet, routerArtifact(), [az.operator, az.user, az.alternate], 'constructor',
+      { deployer: az.operator, salt: Fr.ZERO });
+    const expected = await deploy.getInstance();
+    let address = deployment.inboundRouter ? AztecAddress.fromStringUnsafe(deployment.inboundRouter) : expected.address;
+    // Legacy inbound deployments used a random salt. Recover the matching
+    // published instance if setup stopped before it could save the address.
+    if (!deployment.inboundRouter && (!has('deployment-progress') || read('deployment-progress').legacy)) {
+      const last = await az.node.getBlockNumber();
+      for (let height = 2; height <= last; ++height) {
+        const { instances } = await setupBlock(az, height);
+        const installed = instances.find(e => e.deployer.equals(az.operator) &&
+          e.contractClassId.equals(expected.currentContractClassId) && e.initializationHash.equals(expected.initializationHash));
+        if (installed) {
+          address = installed.address;
+          break;
+        }
+      }
+    }
+    await ensureSetup(az, 'inbound', async () => !!await az.node.getContract(address), async () => {
+      if (!address.equals(expected.address) || deployment.inboundRouter) throw Error('Recorded inbound router is missing from Aztec');
+      await deploy.send({ from: az.operator, wait: checkpointWait });
+    });
+    save('custom', { router: address.toString() });
   }
   const router: Hex = read('custom').router;
   // The inbound router is now part of the deterministic SourceRouter
   // constructor. Keep it with the network metadata used for cold recovery.
-  const deployment = read('deployment');
   if (deployment.inboundRouter !== router) save('deployment', { ...deployment, inboundRouter: router });
-  if (read('network').customProtocolVersion >= 10) await sourceRouter(az, true);
+  await sourceRouter(az, true);
   return router;
 }
 
@@ -47,6 +66,7 @@ function composer() {
 }
 
 export async function registerPair(az: AztecSession, noir: string, evm: string) {
+  requireDiscovery();
   const { noirApp, evmApp } = pair(noir, evm);
   const rpc = ethereum();
   if (!await az.node.getContract(AztecAddress.fromStringUnsafe(noirApp))) {
@@ -83,22 +103,22 @@ export async function registerProxy(az: AztecSession, noir: string) {
 }
 
 export function requireDiscovery() {
-  if (!(read('network').customProtocolVersion >= 4)) {
-    throw Error('Automatic discovery needs a version 4 network. Set EEZ_RUN_DIR to a new directory, export it, and run make eez-up');
+  if (read('network').customProtocolVersion !== CUSTOM_PROTOCOL_VERSION) {
+    throw Error(`EEZ routes require a version ${CUSTOM_PROTOCOL_VERSION} sandbox. Start a fresh network with make network-down eez-up`);
   }
 }
-
 
 async function proxyFor(noirApp: Hex) {
   return ethereum().readContract({
     address: read('deployment').registry,
     abi: artifact('EEZ').abi,
     functionName: 'computeCrossChainProxyAddress',
-    args: [virtualAddress(noirApp), 1n],
+    args: [virtualAddress(noirApp), rollupId()],
   });
 }
 
-export async function ethereumProxyForAztec(noirApp: Hex) {
+export async function ethereumProxyForAztec(address: Hex) {
+  const noirApp = noirAddress(address);
   const proxy = await proxyFor(noirApp);
   const registered = await ethereum().readContract({ ...composer(), functionName: 'noirForProxy', args: [proxy] });
   if (registered !== noirApp) throw Error(`No Ethereum proxy for ${noirApp}. Run ./eez register ${noirApp} first`);
@@ -115,6 +135,7 @@ export type CustomRequest = {
   callback?: Hex;
   extra?: Hex;
   isStatic?: boolean;
+  gas?: Partial<DeliveryGas>;
   returns?: string; // ABI output types for displaying a preview.
 };
 
@@ -123,9 +144,6 @@ export type BatchRequest = { id?: Hex; sender?: Hex; calls: Omit<CustomRequest, 
 export function resolveRequestedSender(az: AztecSession, fromEthereum: boolean, value: unknown) {
   const sender = senderAddress(value);
   if (!sender) return;
-  if (!(read('network').customProtocolVersion >= 6)) {
-    throw Error('Sender selection requires a version 6 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
-  }
   return fromEthereum ? hexBytes(ethereumAccount(sender).address, 'sender') : az.account(sender).toString();
 }
 
@@ -140,7 +158,8 @@ export function operationId(value?: Hex) {
 }
 
 function normalize(request: CustomRequest, continuation = false) {
-  const allowed = ['id', 'sender', 'direction', 'noirApp', 'evmApp', 'data', 'callback', 'extra', 'isStatic', 'returns'];
+  requireDiscovery();
+  const allowed = ['id', 'sender', 'direction', 'noirApp', 'evmApp', 'data', 'callback', 'extra', 'isStatic', 'returns', 'gas'];
   for (const name of Object.keys(request)) {
     if (!allowed.includes(name)) throw Error('Unsupported request field: ' + name);
   }
@@ -151,9 +170,6 @@ function normalize(request: CustomRequest, continuation = false) {
   const { noirApp, evmApp } = pair(request.noirApp, request.evmApp);
   const { isStatic = false } = request;
   if (typeof isStatic !== 'boolean') throw Error('isStatic must be a boolean');
-  if (isStatic && !(read('network').customProtocolVersion >= 2)) {
-    throw Error('Static calls require network version 2 or later. Start one with EEZ_RUN_DIR=.state/static make eez-up');
-  }
   const fromEthereum = request.direction === 'ethereum-to-aztec';
   if (!fromEthereum && request.direction !== 'aztec-to-ethereum') throw Error('Unknown direction');
   const data = hexBytes(request.data, 'data');
@@ -168,7 +184,11 @@ function normalize(request: CustomRequest, continuation = false) {
   }
   callFields(data);
   pack(extra);
-  return { fromEthereum, noirApp, evmApp, data, callback, extra, ...(isStatic ? { isStatic } : {}) };
+  const gas = gasOptions(request.gas);
+  if (fromEthereum ? gas.gas?.ethereum : gas.gas?.aztecL2 || gas.gas?.aztecDa) {
+    throw Error('Explicit route gas must refer to the destination chain');
+  }
+  return { fromEthereum, noirApp, evmApp, data, callback, extra, ...gas, ...(isStatic ? { isStatic } : {}) };
 }
 
 type Call = CustomIdentity;
@@ -239,47 +259,39 @@ export async function customCall(az: AztecSession, request: CustomRequest | Batc
   return await awaitOutcome(az, id);
 }
 
-export async function quoteEthereum(calls: (Pick<Call, 'noirApp' | 'evmApp' | 'data'> & { isStatic?: boolean })[], blockNumber?: bigint) {
+export async function quoteEthereum(calls: (Pick<Call, 'noirApp' | 'evmApp' | 'data' | 'gas'> & { isStatic?: boolean })[], blockNumber?: bigint) {
   const rpc = ethereum();
-  if ((read('network').customProtocolVersion ?? 0) < 3) {
-    const { noirApp, evmApp, data } = calls[0];
-    const result = calls[0].isStatic
-      ? await rpc.readContract({
-        address: read('deployment').registry, abi: artifact('LocalRegistry').abi,
-        account: deployer.address, functionName: 'previewStatic', args: [virtualAddress(noirApp), evmApp, data],
-      })
-      : (await rpc.call({ account: await proxyFor(noirApp), to: evmApp, data })).data ?? '0x';
-    return [result];
-  }
+  requireDiscovery();
   const preview = await rpc.readContract({
     address: read('deployment').registry, abi: artifact('LocalRegistry').abi, functionName: 'batchPreview',
   });
   const { result } = await rpc.simulateContract({
     address: preview, abi: artifact('LocalBatchPreview').abi, functionName: 'quote', account: deployer.address, blockNumber,
-    args: [calls.map(c => ({ source: virtualAddress(c.noirApp), target: c.evmApp, data: c.data, isStatic: !!c.isStatic }))],
+    gas: read('network').highGas ? 50_000_000n : 16_777_216n,
+    args: [calls.map(c => ({ rollupId: rollupId(), deliveryGas: c.gas?.ethereum ?? 0,
+      source: virtualAddress(c.noirApp), target: c.evmApp, data: c.data, isStatic: !!c.isStatic }))],
   });
   return result;
 }
 
 type Router = Awaited<ReturnType<typeof customRouter>>;
-type Incoming = Pick<Route, 'noirApp' | 'evmApp' | 'data'> & { isStatic?: boolean };
+type Incoming = Pick<Call, 'noirApp' | 'evmApp' | 'data' | 'gas'> & { isStatic?: boolean };
 
 export async function compose(az: AztecSession, outer: OuterCall, operation?: Hex, requestedSender?: Hex) {
-  if (!(read('network').customProtocolVersion >= 16)) {
-    throw Error('Composition requires a version 16 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
-  }
+  requireDiscovery();
   const sender = resolveRequestedSender(az, true, requestedSender);
   const bundleSender = sender ?? hexBytes(user.address, 'sender');
   const id = operationId(operation);
-  const request = { to: getAddress(outer.to), data: hexBytes(outer.data, 'outer calldata') };
+  const request = { to: getAddress(outer.to), data: hexBytes(outer.data, 'outer calldata'), ...treeGasOptions(outer.gas) };
   const existing = await existingOperation(az, id, request, operation !== undefined, bundleSender);
   if (existing.receipt) return existing.receipt;
-  const tree = await aztecTree(az, id);
+  const tree = await aztecTree(az, id, undefined, [], request.gas?.identity);
   let intent = existing.intent;
   if (!intent) {
     const before = await az.node.getBlock('proposed');
-    const calls = await withEthereumReplay(request, bundleSender, inspect => discoverTree(true, inspect, tree.inspect));
-    if (!('done' in await tree.inspect(calls, 0))) {
+    const calls = await withEthereumReplay(request, bundleSender, inspect => discoverTree(true, inspect, tree.inspect, request.gas));
+    if (request.gas?.identity === 'observed') await tree.observeGas(calls);
+    else if (!('done' in await tree.inspect(calls, 0))) {
       throw Error('Could not verify the complete Aztec execution');
     }
     if (!before || !(await az.node.getBlock('proposed'))?.hash.equals(before.hash)) {
@@ -292,16 +304,18 @@ export async function compose(az: AztecSession, outer: OuterCall, operation?: He
     save('intent-' + id, intent);
   }
   if (intent.readAnchor) {
+    if (existing.intent && request.gas?.identity === 'observed') await tree.verifyObserved(intent.tree);
     const anchor = { ...intent.readAnchor, checkpoint: BigInt(intent.readAnchor.checkpoint) };
     return submitComposedStaticBundle(anchor, intent.tree, request, bundleSender);
   }
   const tx = await tree.build(intent.tree);
-  await az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from: az.operator, wait: 'NO_WAIT' }));
+  const fee = await tree.fee(intent.tree);
+  await az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from: az.operator, fee, wait: 'NO_WAIT' }));
   return await awaitOutcome(az, id);
 }
 
 function normalizeBatch(request: BatchRequest) {
-  if (!(read('network').customProtocolVersion >= 3)) throw Error('Batches require a version 3 local network');
+  requireDiscovery();
   if (Object.keys(request).some(k => !['id', 'calls', 'sender'].includes(k))) throw Error('Unexpected batch request field');
   if (!Array.isArray(request.calls) || !request.calls.length) throw Error('Expected a nonempty calls array');
   if (request.calls.length > APP_MAX_CALLS) throw Error(`The Aztec account supports at most ${APP_MAX_CALLS} calls per batch`);
@@ -319,8 +333,9 @@ function routerParams(c: Incoming) {
 }
 
 function deliverAztec(router: Contract, id: Hex, c: Incoming, staticOnly: boolean) {
-  if (staticOnly) return router.methods.read_aztec(...routerParams(c));
-  return router.methods[c.isStatic ? 'observe' : 'deliver'](BigInt(id), ...routerParams(c));
+  const params = [...routerParams(c), c.gas?.aztecL2 ?? 0, c.gas?.aztecDa ?? 0];
+  if (staticOnly) return router.methods.read_aztec(...params);
+  return router.methods[c.isStatic ? 'observe' : 'deliver'](BigInt(id), ...params);
 }
 
 function routerCall(router: Contract, id: Hex, c: Call, result: Hex) {
@@ -353,7 +368,7 @@ async function quoteDestinations(az: AztecSession, router: Contract, id: Hex, ca
     const { noirApp, evmApp, data } = call;
     const result = results[i];
     pack(result); // Check the Noir buffer limit even when only previewing.
-    return { route: { noirApp, evmApp, data, callback: routeCallback(call), result }, isStatic: !!call.isStatic };
+    return { route: { noirApp, evmApp, data, callback: routeCallback(call), result, gas: deliveryGas(call.gas) }, isStatic: !!call.isStatic };
   });
   if (first.fromEthereum && batch) {
     // At the same root the proxy cannot distinguish two reads with the same key.
@@ -391,6 +406,7 @@ export async function simulateCustom(az: AztecSession, request: CustomRequest | 
       return {
         destination: calls[i].fromEthereum ? route.noirApp : route.evmApp,
         selector: route.data.slice(0, 10),
+        ...gasOptions(route.gas),
         isStatic,
         result: route.result,
         ...(returns && { returns, decoded: decodeAbiParameters(parseAbiParameters(returns), route.result) }),

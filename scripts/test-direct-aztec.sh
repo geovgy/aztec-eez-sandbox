@@ -72,7 +72,7 @@ try {
   assert.ok(table?.kind === 'array' && table.type.kind === 'array', 'Expected a fixed-size router row table');
   const rows = Array.from({ length: table.length }, () => Array(table.type.length).fill(0n));
   const before = await az.node.getCheckpointNumber();
-  const { txHash } = await router.methods.begin(0x4242n, false, 0, 0, rows)
+  const { txHash } = await router.methods.begin(0x4242n, false, 0, 0, 0, 0, rows)
     .send({ from: az.alternate, wait: 'NO_WAIT' });
   let status;
   for (let i = 0; i < 100; ++i) {

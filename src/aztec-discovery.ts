@@ -12,11 +12,12 @@ import { type AztecSession, checkpointWait } from './aztec.ts';
 import { operationId, requireDiscovery, resolveRequestedSender } from './custom.ts';
 import { callFields, hexBytes, noirAddress } from './custom-codec.ts';
 import { ethereum } from './ethereum.ts';
+import { treeGasOptions, type GasSchedule } from './gas.ts';
 import { discoverTree } from './call-tree.ts';
 import { withEthereumReplay } from './discovery.ts';
 import { awaitOutcome, existingOperation } from './operations.ts';
 import { bindAztecSender } from './settled-request.ts';
-import { read, save } from './state.ts';
+import { save } from './state.ts';
 import { aztecTree, loadArtifact, sourceRouter } from './replies.ts';
 
 export async function registerEthereumProxy(az: AztecSession, address: string) {
@@ -58,34 +59,28 @@ function noirFields(data: Hex) {
 
 type AztecCall = { to: Hex; data: Hex };
 
-function requireDirectAztec() {
-  if (!(read('network').customProtocolVersion >= 16)) {
-    throw Error('Composition requires a version 16 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
-  }
-}
-
-function directCall(call: AztecCall) {
+export function directCall(call: AztecCall) {
   const [selector, ...args] = noirFields(call.data);
   return FunctionCall.from({ name: call.data.slice(0, 10), to: AztecAddress.fromStringUnsafe(call.to),
     selector: FunctionSelector.fromField(new Fr(selector)), type: FunctionType.PUBLIC,
     hideMsgSender: false, isStatic: false, args: args.map(arg => new Fr(arg)) });
 }
 
-export function composeAztec(az: AztecSession, to: string, input: Hex, operation?: Hex, sender?: Hex) {
-  requireDirectAztec();
+export function composeAztec(az: AztecSession, to: string, input: Hex, operation?: Hex, sender?: Hex, gas?: Partial<GasSchedule>) {
+  requireDiscovery();
   const request = { to: noirAddress(to), data: hexBytes(input, 'outer Noir calldata') };
-  return composeAztecRequest(az, request, [directCall(request)], operation, sender);
+  return composeAztecRequest(az, request, [directCall(request)], operation, sender, gas);
 }
 
-export async function composeAztecBatch(az: AztecSession, calls: (AztecCall & { chain: 'ethereum' | 'aztec' })[], operation?: Hex, sender?: Hex) {
-  requireDirectAztec();
+export async function composeAztecBatch(az: AztecSession, calls: (AztecCall & { chain: 'ethereum' | 'aztec' })[], operation?: Hex, sender?: Hex, gas?: Partial<GasSchedule>) {
+  requireDiscovery();
   if (!calls.length || calls.length > APP_MAX_CALLS) throw Error(`Expected one to ${APP_MAX_CALLS} calls`);
   const router = await sourceRouter(az);
   const proxySelector = await FunctionSelector.fromSignature('call_ethereum(u32,[Field;17])');
   const resolved: AztecCall[] = [];
   for (const call of calls) {
     if (call.chain === 'aztec') {
-      resolved.push(call);
+      resolved.push({ to: noirAddress(call.to), data: hexBytes(call.data, 'outer Noir calldata') });
       continue;
     }
     const proxy: AztecAddress = (await router.methods.proxy_for(BigInt(call.to)).simulate({ from: az.operator })).result;
@@ -98,15 +93,15 @@ export async function composeAztecBatch(az: AztecSession, calls: (AztecCall & { 
   const request = { to: router.address.toString(), data: encodeAbiParameters(
     parseAbiParameters('string, (bytes32 to, bytes data)[]'), ['aztec-call-list-v1', resolved],
   ) };
-  return composeAztecRequest(az, request, resolved.map(directCall), operation, sender);
+  return composeAztecRequest(az, request, resolved.map(directCall), operation, sender, gas);
 }
 
 async function composeAztecRequest(az: AztecSession, request: AztecCall, apps: FunctionCall[], operation?: Hex,
-  requestedSender?: Hex) {
+  requestedSender?: Hex, gas?: Partial<GasSchedule>) {
   const id = operationId(operation);
   const sender = resolveRequestedSender(az, false, requestedSender);
   const from = az.account(sender);
-  const bound = { ...request, data: bindAztecSender(request.data, from.equals(az.user) ? undefined : sender) };
+  const bound = { ...request, ...treeGasOptions(gas), data: bindAztecSender(request.data, from.equals(az.user) ? undefined : sender) };
   const existing = await existingOperation(az, id, bound, operation !== undefined, from.toString());
   if (existing.receipt) return existing.receipt;
   const payload = (calls: FunctionCall[]) => new ExecutionPayload(calls, [], []);
@@ -117,18 +112,20 @@ async function composeAztecRequest(az: AztecSession, request: AztecCall, apps: F
   const appPayloads = apps.length <= APP_MAX_CALLS - 2 ? [payload(apps)] : [
     payload(apps.slice(0, front)), await az.wrapAccountCalls(from, payload(apps.slice(front))),
   ];
-  const tree = await aztecTree(az, id, from, appPayloads);
+  const tree = await aztecTree(az, id, from, appPayloads, bound.gas?.identity);
   let intent = existing.intent;
   if (!intent) {
     const before = await az.node.getBlock('proposed');
     const calls = await withEthereumReplay(undefined, undefined,
-      inspect => discoverTree(false, inspect, tree.inspect));
+      inspect => discoverTree(false, inspect, tree.inspect, bound.gas));
+    if (bound.gas?.identity === 'observed') await tree.observeGas(calls);
     if (!before || !(await az.node.getBlock('proposed'))?.hash.equals(before.hash)) throw Error('Aztec state changed during discovery');
     intent = { id, request: bound, sender, directAztecSender: from.toString(), outer: bound.to, tree: calls,
       fromEthereum: false, result: 0, failAfterReturn: false };
     save('intent-' + id, intent);
   }
   const tx = await tree.build(intent.tree);
-  await az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from, wait: 'NO_WAIT' }), from);
+  const fee = await tree.fee(intent.tree);
+  await az.signAndSubmit(id, () => az.wallet.sendTx(tx, { from, fee, wait: 'NO_WAIT' }), from);
   return await awaitOutcome(az, id);
 }

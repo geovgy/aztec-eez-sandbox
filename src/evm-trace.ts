@@ -1,11 +1,13 @@
 import { decodeAbiParameters, decodeFunctionData, parseAbi, toFunctionSelector, type Address, type Hex } from 'viem';
+import type { DeliveryGas } from './gas.ts';
 import { rollbackMasks } from './call-tree.ts';
 import { proxyCalls, type Frame } from './discovery.ts';
 import { virtualAddress } from './custom-codec.ts';
 import { ethereum } from './ethereum.ts';
-import { artifact } from './state.ts';
+import { artifact, rollupId } from './state.ts';
 
 type Row = {
+  rollupId?: number;
   parent: bigint;
   fromEthereum: boolean;
   noirApp: Hex;
@@ -15,6 +17,7 @@ type Row = {
   isStatic: boolean;
   success: boolean;
   rollback: number;
+  gas: DeliveryGas;
 };
 const dispatchABI = parseAbi(['function executeOnBehalf(address destination,uint64 gas,bytes data)']);
 const dispatch = toFunctionSelector(dispatchABI[0]);
@@ -34,10 +37,10 @@ export function traceFrame(root: Frame, test: (frame: Frame) => boolean): Frame 
 export async function verifyEthereumTrace(trace: Frame, tree: readonly Row[], registry: Address,
   fromEthereum: boolean, blockNumber: bigint) {
   const rpc = ethereum();
-  const ids = [...new Set(tree.map(call => call.noirApp))];
-  const proxies = new Map(await Promise.all(ids.map(async id => [id, await rpc.readContract({
+  const localId = rollupId();
+  const proxies = new Map(await Promise.all(tree.map(async call => [call, await rpc.readContract({
     address: registry, abi: artifact('EEZ').abi, functionName: 'computeCrossChainProxyAddress',
-    args: [virtualAddress(id), 1n], blockNumber,
+    args: [virtualAddress(call.noirApp), BigInt(call.rollupId ?? localId)], blockNumber,
   })] as const)));
   const managers = new Set([registry.toLowerCase()]);
   const children = (parent: number) => tree.flatMap((call, index) =>
@@ -61,7 +64,7 @@ export async function verifyEthereumTrace(trace: Frame, tree: readonly Row[], re
       if (rollback[i] !== call.rollback || hit.isStatic !== call.isStatic || !!hit.frame.error === call.success ||
           (hit.frame.error ? output : decodeAbiParameters([{ type: 'bytes' }], output)[0]) !== call.result ||
           hit.data !== call.data || !addressEquals(hit.source, call.evmApp) ||
-          !addressEquals(hit.proxy, proxies.get(call.noirApp))) {
+          !addressEquals(hit.proxy, proxies.get(call))) {
         throw Error('Ethereum proxy call or outcome changed at EEZ row ' + id);
       }
       incoming(hit.frame, id, call.isStatic);
@@ -76,12 +79,32 @@ export async function verifyEthereumTrace(trace: Frame, tree: readonly Row[], re
         found.slice(0, found.length - expected.length).some(hit => hit.frame.type !== 'STATICCALL')) {
       throw Error('Ethereum execution changed its EEZ deliveries in scope ' + parent);
     }
+    // A rejected static candidate spends gas under its own callback caps.
+    // Match whole callback groups in table order. Their observed results may
+    // differ from the quote (that is precisely why EEZ tries the next row).
+    const rejected = found.slice(0, found.length - expected.length);
+    let consumed = 0;
+    const key = tree[parent - 1];
+    for (let i = 0; consumed < rejected.length && i < parent - 1; ++i) {
+      const candidate = tree[i];
+      if (!candidate.fromEthereum || !candidate.isStatic || candidate.data !== key.data ||
+          !addressEquals(candidate.evmApp, key.evmApp) || !addressEquals(proxies.get(candidate), proxies.get(key))) continue;
+      const group = children(i + 1);
+      if (!group.length || consumed + group.length > rejected.length) continue;
+      if (group.every(({ call }, offset) => {
+        const attempt = rejected[consumed + offset].frame;
+        const { args: [target, cap, data] } = decodeFunctionData({ abi: dispatchABI, data: attempt.input });
+        return call.isStatic && addressEquals(attempt.to, proxies.get(call)) && addressEquals(target, call.evmApp) &&
+          data === call.data && cap === BigInt(call.gas.ethereum);
+      })) consumed += group.length;
+    }
+    if (consumed !== rejected.length) throw Error('Static candidate gas or callback changed');
     const hits = found.slice(found.length - expected.length);
     expected.forEach(({ call, id }, i) => {
       const { frame: hit, rolledBack } = hits[i];
       const { args: [target, gas, data] } = decodeFunctionData({ abi: dispatchABI, data: hit.input });
-      if (!addressEquals(hit.to, proxies.get(call.noirApp)) || !addressEquals(target, call.evmApp) ||
-          data !== call.data || gas !== 0n || (hit.type === 'STATICCALL') !== call.isStatic || rolledBack !== !!call.rollback ||
+      if (!addressEquals(hit.to, proxies.get(call)) || !addressEquals(target, call.evmApp) ||
+          data !== call.data || gas !== BigInt(call.gas.ethereum) || (hit.type === 'STATICCALL') !== call.isStatic || rolledBack !== !!call.rollback ||
           !!hit.error === call.success || (hit.output ?? '0x') !== call.result) {
         throw Error('Ethereum delivery or outcome changed at EEZ row ' + id);
       }
