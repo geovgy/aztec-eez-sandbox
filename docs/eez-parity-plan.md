@@ -1,6 +1,6 @@
 # EEZ sandbox parity plan
 
-The v22 sandbox supports public, zero-value nested calls between Ethereum and Aztec. The default profile runs one Aztec rollup, a local ECDSA attester, Aztec’s development verifier and an Anvil builder. The multi-node and native-proof profiles are opt-in. The optional ETH adapter remains outside this implementation. [Sandbox scope and trust model](../README.md#verification-and-trust-model)
+The v22 sandbox supports public, zero-value nested calls between Ethereum and Aztec. The default profile runs one Aztec rollup, a local ECDSA attester, Aztec’s development verifier and an Anvil builder. The multi-node and native-proof profiles are opt-in. The optional ETH adapter remains outside this implementation. [Sandbox scope and trust model](../README.md#verification-and-trust-model) · [Remaining limitations and follow-up work](#remaining-limitations-and-follow-up-work)
 
 ## Implementation order
 
@@ -99,6 +99,28 @@ The sandbox allows up to 16 crossings. Each crossing allows up to 496 bytes of a
 1. Close the [baseline](#conformance-baseline) fixture gaps, starting with mixed and nested rollback groups. Add gas-budget boundaries in P1 and token balance checks in P2.
 2. Automate comparison of caller roles, call order, amounts, return or revert bytes, and balance changes for equivalent fixtures. Compare root transitions against each chain's own state commitments rather than comparing EVM roots to Aztec archives.
 3. Expand the call table and cross-chain byte buffers where the target scenarios need more capacity. Add boundary tests for accepted sizes and for early rejection of work outside the chosen budgets.
+
+## Remaining limitations and follow-up work
+
+F17–F19 track three follow-ups from [PR #8](https://github.com/geovgy/aztec-eez-sandbox/pull/8). The original review listed five separate merge blockers.
+
+### F17. Native proving exceeds the 72-second deadline
+
+No tested host met the 72-second deadline for both a fresh native deployment and an application call. With an extended window, the [fastest measured pair](proof-backed-settlement.md#measured-native-publication) took 210.370 seconds for deployment and 167.893 seconds for an Ethereum → Aztec call. The [strict run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50410557371) expired during deployment. Both the pending and proven checkpoint numbers stayed at zero.
+
+**Follow-up.** Run `make test-native-timing` on the intended prover hardware with `EEZ_PROOF_WINDOW_MS` unset. Confirm that both fresh checkpoints pass native verification and settle with `withinSlot` set to `true`. The deadline includes queueing, proving, inclusion and final checks.
+
+### F18. Cross-VM execution still relies on local attesters
+
+The [native proof](proof-backed-settlement.md#verification-domains) authenticates the Aztec state transition. Local signers still certify that the EEZ batch matches the calls, replies and rollback boundaries observed on both chains. The sandbox operator controls those signers and the [private Anvil builder](proof-backed-settlement.md#publication-and-recovery).
+
+**Follow-up.** Define and verify evidence that binds the cross-chain execution to the batch independently of the local signers. Test that a valid Aztec proof paired with an inconsistent reply or rollback boundary causes the entire settlement to fail without advancing either chain’s application state.
+
+### F19. Compatibility with newer EEZ revisions is unverified
+
+Conformance tests target `f1535a3`. The upstream revision examined during review, `353a45e`, was [19 commits ahead of that pin](https://github.com/eez-association/eez-core-protocol/compare/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581...353a45e98e82cc1d18183a6c1be0fe3346037d6a). It changed the batch interfaces and how EEZ retries matching calls.
+
+**Follow-up.** Compare batch encoding, rolling hashes and retry behavior against the proposed upgrade. Update the adapters, submodule and [Foundry lock](../foundry.lock) together. Rerun `make eez-reference test-parity test-batch test-multi` and document any differences from the [conformance baseline](#conformance-baseline).
 
 ## Optional ETH adapter for payable Ethereum calls
 
