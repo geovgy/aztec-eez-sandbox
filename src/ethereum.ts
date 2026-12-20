@@ -4,6 +4,7 @@ import { foundry } from 'viem/chains';
 import { read, artifact } from './state.ts';
 import type { BatchLeg } from './custom.ts';
 import { deliveryGas } from './gas.ts';
+import { FUNDED_ACCOUNTS } from './limits.ts';
 import type { TreeCall } from './call-tree.ts';
 
 export const multicall = '0xcA11bde05977b3631167028862bE2a173976CA11';
@@ -17,7 +18,7 @@ export const user = deployer;
 // setupLocalNetwork starts Anvil with its 20 funded development accounts.
 let sandboxAccounts: ReturnType<typeof mnemonicToAccount>[] | undefined;
 export function ethereumAccounts() {
-  return sandboxAccounts ??= Array.from({ length: 20 }, (_, addressIndex) => sandboxSigner(addressIndex));
+  return sandboxAccounts ??= Array.from({ length: FUNDED_ACCOUNTS }, (_, addressIndex) => sandboxSigner(addressIndex));
 }
 
 export function ethereumAccount(sender: string = user.address) {

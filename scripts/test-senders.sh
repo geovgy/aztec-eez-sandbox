@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after make eez-deploy pricebook-deploy on a version 6 sandbox.
+# Run after ./eez deploy and ./eez deploy pricebook on a version 6 sandbox.
 set -euo pipefail
 export LOG_LEVEL=silent
 active="${EEZ_RUN_DIR:-.state}/active"
@@ -17,12 +17,12 @@ aztec_sender=$(node --input-type=module -e '
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Both preview entry points select a wallet but neither broadcasts nor changes fees.
+# Both preview flag orders select a wallet but neither broadcasts nor changes fees.
 block=$("$cast" block-number --rpc-url "$rpc")
 preview="$active/latest-pair/to-aztec.json"
 ./eez simulate --sender "$eth_sender" --file "$preview" |
   jq -e --arg sender "$eth_sender" '.status == "simulated" and .sender == $sender and .calls[0].decoded == ["21"]' >/dev/null
-make -s eez-simulate REQUEST="$preview" SENDER="$eth_sender" |
+./eez simulate --file="$preview" --sender="$eth_sender" |
   jq -e --arg sender "$eth_sender" '.status == "simulated" and .sender == $sender' >/dev/null
 jq --arg sender "$aztec_sender" '. + {$sender}' "$active/latest-pair/to-ethereum.json" > "$tmp/preview.json"
 ./eez simulate --file "$tmp/preview.json" |

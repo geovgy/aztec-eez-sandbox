@@ -13,7 +13,7 @@ import { deployer, ethereum, evmWallet, signer } from '../../src/ethereum.ts';
 import { candidateBlock, withL1Lock } from '../../src/l1-bundle.ts';
 import { artifact, has, save } from '../../src/state.ts';
 
-if (!process.env.EEZ_STATE || has('network')) throw Error('Use the isolated make test-proof target');
+if (!process.env.EEZ_STATE || has('network')) throw Error('Run ./eez test proof to use an isolated state directory');
 const net = await startAnvil({ port: 0 });
 try {
   save('network', { l1: net.rpcUrl });

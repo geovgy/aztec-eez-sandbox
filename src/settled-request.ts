@@ -95,7 +95,7 @@ async function checkLegacyExtras(az: Pick<AztecSession, 'node'>, id: Hex, aztecT
   const raw = has('submitted-' + id) && read('submitted-' + id).raw;
   const tx = raw ? Tx.fromBuffer(Buffer.from(raw, 'hex')) : await az.node.getTxByHash(hash);
   if (!tx || !tx.getTxHash().equals(hash) || !await tx.validateTxHash()) {
-    throw Error('Cannot verify the original Aztec arguments for this older settlement. Recover its receipt with node src/recover.ts ' + id);
+    throw Error('Cannot verify the original Aztec arguments for this older settlement. Recover its receipt with ./eez recover ' + id);
   }
   const starts = tx.getPublicCallRequestsWithCalldata().filter(c => c.calldata.length === 56 && c.calldata[1].toBigInt() === BigInt(id));
   if (starts.length !== calls.length) throw Error('Original Aztec router calls are missing');

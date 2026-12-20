@@ -52,10 +52,10 @@ node --input-type=module -e '
   const n = read("network");
   const configured = process.env.EEZ_PROVER_BROKERS?.split(",") ?? [];
   if (JSON.stringify(configured) !== JSON.stringify(n.proofBrokers ?? [])) {
-    throw Error("Prover brokers changed. Run make network-down before restarting.");
+    throw Error("Prover brokers changed. Run ./eez down before restarting.");
   }
   if (n.customProtocolVersion !== CUSTOM_PROTOCOL_VERSION || n.proofMode !== (process.env.EEZ_PROOF_MODE ?? "mock")) {
-    throw Error("Incompatible active network or proof mode. Run make network-down before restarting.");
+    throw Error("Incompatible active network or proof mode. Run ./eez down before restarting.");
   }
 '
 exec 8>"$run_dir/operation.lock"

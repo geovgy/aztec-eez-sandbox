@@ -1,69 +1,187 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env node
+import { resolve } from 'node:path';
+import {
+  addressArg, idArg, namedArgs, poolSuites, requestArgs, rollupCount, singleOption, testArgs, UsageError,
+} from './src/cli-args.ts';
+import { proverBroker, suites } from './src/cli-suites.ts';
+import * as sandbox from './src/sandbox.ts';
 
-usage() {
-  cat <<'HELP'
-Usage:
+const help = `Aztec EEZ Sandbox
+
+Setup and local network
+  ./eez bootstrap                 Install or reuse Aztec 6.0.0 and fetch dependencies
+  ./eez build                     Compile contracts and generate TypeScript ABIs
+  ./eez typecheck                 Build and check TypeScript
+  ./eez network up [--rollups N]  Start or reuse Aztec and Anvil with base contracts
+  ./eez up [--rollups N]          Also enable EEZ on each of 1–14 Aztec nodes
+  ./eez multi-up [--rollups N]    Start two nodes on one Anvil (or set EEZ_ROLLUPS)
+  ./eez down                      Stop the local network
+
+Deployments and demos (start or reuse EEZ automatically)
+  ./eez deploy [--app PATH]       Deploy a fresh pair (default: examples/starter)
+  ./eez build pricebook           Start EEZ and compile the price books
+  ./eez deploy pricebook          Deploy price books and save the name "books"
+  ./eez demo counter|pricebook|swap
+
+Calls on a running network
   ./eez register REMOTE_ADDRESS
   ./eez compose [--chain ethereum|aztec] [--sender ADDRESS] [--id ID] TARGET 'fn(types)' [ARGS...]
   ./eez compose [--chain ethereum|aztec] [--sender ADDRESS] [--id ID] TARGET 0xCALLDATA
   ./eez compose --file REQUEST.json [--sender ADDRESS]
-  ./eez simulate --file REQUEST.json [--sender ADDRESS]
+  ./eez recover ID                Look up a mined receipt
 
+Explicit routes
+  ./eez register --file PAIR.json
+  ./eez register NAME NOIR_ADDRESS EVM_ADDRESS
+  ./eez simulate --file REQUEST.json [--sender ADDRESS]
+  ./eez call REQUEST.json
+  ./eez to-ethereum [--id ID] [--static] [--extra HEX] NAME 'fn(types)' [ARGS...]
+  ./eez to-aztec [--id ID] [--static] NAME 'fn(types)' [ARGS...] --callback 'fn(types)' [ARGS...]
+
+Tests (run one or more suites in order)
+  ./eez test SUITE [SUITE...]
+  ./eez test e2e call-tree routes
+  ./eez test reference            Run the pinned baseline without starting Aztec
+  ./eez test parity               Check delivery gas, encoding limits and rollback
+  ./eez test multi                Test two rollups, deployment recovery and replay
+  ./eez test multi-many           Test three or more rollups and subsets
+  ./eez test multi-sim            Simulate both provers and test expiry
+  ./eez test batch                Check batch lifecycle and proof thresholds
+  ./eez test proof                Verify the pinned Aztec epoch proof on Anvil
+  ./eez test circuits             Exercise live circuit inputs and deadlines
+
+Provers (native proving requires Linux and the pinned AVM tools)
+  ./eez test native-workers       Interrupt and restart a native worker
+  ./eez test native-timing        Measure native proof preparation and inclusion
+  ./eez test native               Generate and verify fresh proofs
+  ./eez test native-joint         Prove one nested call across two rollups
+  ./eez prover-broker             Serve a loopback broker (native by default)
+  ./eez test prover-broker        Test broker cancellation and settlement
+  ./eez test prover-pool [--suite NAME]
+                                  Run one broker per rollup (default suite is native-timing)
+                                  Choose from ${poolSuites.join(', ')}
+
+The first build can install flock and select Aztec 6.0.0.
 Register a remote contract once to get its proxy on the calling chain.
 Compose takes the application's outer call and discovers its proxy calls in order.
 --chain selects where TARGET executes. For a pair name it selects that side of the pair.
 Without --chain, a 20-byte address or a name starts on Ethereum and a 32-byte address starts on Aztec.
+  ./eez deploy pricebook
   ./eez compose --chain ethereum books 'buy(uint256,uint256)' 7 21
   ./eez compose --chain aztec books 'buy_on_ethereum(Field)' 400
 For a multicall, pass the outer contract's multicall method and arguments once.
-The receipt lists the discovered proxy results in execution order.
 A request file accepts origin, to, data and optional chain and id for one call.
 For a batch, use origin, calls (each with chain, to and data), and optional id.
 Set optional gas in a request file for per-delivery limits, e.g.
   "gas": {"ethereum": 250000, "aztecL2": 2000000, "aztecDa": 100000}
-Use native addresses and register remote targets before composing.
 Choose a sandbox wallet with --sender or a top-level sender field in the file.
 Sender selection never changes the sequencer's L1 publisher.
 
-Commands for explicit routes:
-  ./eez call REQUEST.json
-  ./eez register NAME NOIR_ADDRESS EVM_ADDRESS
-  ./eez to-ethereum [--id ID] [--static] [--extra HEX] NAME 'fn(types)' [ARGS...]
-  ./eez to-aztec [--id ID] [--static] NAME 'fn(types)' [ARGS...] --callback 'fn(types)' [ARGS...]
-
+Simulate previews an explicit route or calls array without submitting.
 Use @proxy in a callback argument for the named pair's proxy address.
-Append --then followed by another call on the same destination chain to submit one ordered batch.
-Start the sandbox with make eez-up, or run make pricebook-deploy to try the named pair "books".
-HELP
+Append --then followed by another call on the same destination chain to submit one ordered batch.`;
+
+function withoutArgs(task) {
+  return args => {
+    if (args.length) throw new UsageError('This command takes no arguments');
+    return task();
+  };
 }
 
-case "${1:-}" in
-  ''|-h|--help) usage; exit 0 ;;
-  register)
-    if [[ $# == 2 ]]; then set -- register-proxy "$2"
-    elif [[ $# != 4 ]]; then usage >&2; exit 2
-    fi ;;
-  compose)
-    if [[ $# -lt 3 && "${2:-}" != --file=?* ]]; then usage >&2; exit 2; fi ;;
-  simulate)
-    if [[ $# -lt 2 || ( $# == 2 && "$2" == --file ) ]]; then usage >&2; exit 2; fi ;;
-  call)
-    if [[ $# != 2 || -z "$2" ]]; then usage >&2; exit 2; fi
-    if [[ "$2" != /* ]]; then set -- call "$PWD/$2"; fi ;;
-  to-ethereum|to-aztec) if [[ $# -lt 3 ]]; then usage >&2; exit 2; fi ;;
-  *) usage >&2; exit 2 ;;
-esac
+function callCommand(action, validate) {
+  return args => {
+    validate(action, args);
+    return sandbox.call(action, args);
+  };
+}
 
-export EEZ_CLI_CWD="$PWD"
-cd "$(dirname "$0")"
-run_dir=${EEZ_RUN_DIR:-"$PWD/.state"}
-active=${EEZ_STATE:-"$run_dir/active"}
-if [[ ! -f "$active/deployment.json" || ( "$1" != compose && ! -f "$active/custom.json" ) ]]; then
-  echo "Start the local EEZ router with make eez-up first." >&2
-  exit 1
-fi
-release="${AZTEC_HOME:-$HOME/.aztec}/versions/6.0.0"
-export PATH="$release/internal-bin:$release/bin:$PATH"
-export LOG_LEVEL=${LOG_LEVEL:-silent} RAYON_NUM_THREADS=${RAYON_NUM_THREADS:-1} UV_THREADPOOL_SIZE=${UV_THREADPOOL_SIZE:-2}
-exec flock "$run_dir/operation.lock" node src/custom-cli.ts "$@"
+function startup(args, fallback = process.env.EEZ_ROLLUPS) {
+  const count = rollupCount(args, fallback);
+  return count === process.env.EEZ_ROLLUPS ? sandbox.active : sandbox.networkCommands({ EEZ_ROLLUPS: count });
+}
+
+const commands = {
+  bootstrap: withoutArgs(sandbox.bootstrap),
+  typecheck: withoutArgs(sandbox.typecheck),
+  up(args) {
+    return startup(args).up();
+  },
+  'multi-up'(args) {
+    return startup(args, process.env.EEZ_ROLLUPS ?? '2').up();
+  },
+  'prover-broker': withoutArgs(proverBroker),
+  down: withoutArgs(sandbox.down),
+  network(args) {
+    if (args[0] !== 'up') throw new UsageError('Expected ./eez network up [--rollups N]');
+    return startup(args.slice(1)).network();
+  },
+  build(args) {
+    if (!args.length) return sandbox.build();
+    if (args.length === 1 && args[0] === 'pricebook') return sandbox.pricebook();
+    throw new UsageError('Expected ./eez build [pricebook]');
+  },
+  deploy(args) {
+    if (!args.length) return sandbox.deploy();
+    if (args.length === 1 && args[0] === 'pricebook') return sandbox.deployPricebook();
+    return sandbox.deploy(singleOption(args, '--app'));
+  },
+  demo(args) {
+    if (args.length !== 1 || !Object.hasOwn(sandbox.demos, args[0])) {
+      throw new UsageError('Expected ./eez demo counter|pricebook|swap');
+    }
+    return sandbox.demos[args[0]]();
+  },
+  async test(args) {
+    for (const { name, suite } of testArgs(args, suites)) {
+      await suites[name](suite);
+    }
+  },
+  register(args) {
+    const [first] = args;
+    if (first === '--file' || first?.startsWith('--file=')) {
+      return sandbox.call('register', [resolve(singleOption(args, '--file'))]);
+    }
+    if (args.length === 1) return sandbox.call('register-proxy', [addressArg(first)]);
+    if (args.length !== 3 || !first || first.startsWith('-')) {
+      throw new UsageError('Expected ./eez register REMOTE_ADDRESS, --file PAIR.json or NAME NOIR_ADDRESS EVM_ADDRESS');
+    }
+    addressArg(args[1], 32);
+    addressArg(args[2], 20);
+    return sandbox.call('register', args);
+  },
+  call(args) {
+    if (args.length !== 1 || !args[0] || args[0].startsWith('--')) throw new UsageError('Expected ./eez call REQUEST.json');
+    return sandbox.call('call', [resolve(args[0])]);
+  },
+  recover(args) {
+    if (args.length !== 1) throw new UsageError('Expected ./eez recover ID');
+    return sandbox.call('recover', [idArg(args[0])]);
+  },
+  compose: callCommand('compose', requestArgs),
+  simulate: callCommand('simulate', requestArgs),
+  'to-ethereum': callCommand('to-ethereum', namedArgs),
+  'to-aztec': callCommand('to-aztec', namedArgs),
+};
+
+export async function run([command, ...args]) {
+  try {
+    if (!command || ['help', '-h', '--help'].includes(command)) {
+      if (args.length) throw new UsageError('Expected ./eez --help');
+      return console.log(help);
+    }
+    if (!Object.hasOwn(commands, command)) throw new UsageError('Unknown command: ' + command);
+    if (args.length === 1 && ['-h', '--help'].includes(args[0])) return console.log(help);
+    await commands[command](args);
+  } catch (error) {
+    if (error instanceof sandbox.CommandFailure) {
+      if (error.signal) process.kill(process.pid, error.signal);
+      process.exitCode = error.status;
+      return;
+    }
+    console.error(error.message);
+    if (error instanceof UsageError) console.error('Run ./eez --help for usage.');
+    process.exitCode = error instanceof UsageError ? 2 : 1;
+  }
+}
+
+if (import.meta.main) await run(process.argv.slice(2));

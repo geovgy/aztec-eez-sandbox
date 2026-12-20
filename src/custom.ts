@@ -104,7 +104,7 @@ export async function registerProxy(az: AztecSession, noir: string) {
 
 export function requireDiscovery() {
   if (read('network').customProtocolVersion !== CUSTOM_PROTOCOL_VERSION) {
-    throw Error(`EEZ routes require a version ${CUSTOM_PROTOCOL_VERSION} sandbox. Start a fresh network with make network-down eez-up`);
+    throw Error(`EEZ routes require a version ${CUSTOM_PROTOCOL_VERSION} sandbox. Start a fresh network with ./eez down and then ./eez up`);
   }
 }
 
@@ -201,12 +201,12 @@ async function requireRegistration({ noirApp, evmApp }: Call) {
 }
 
 async function customRouter(az: AztecSession) {
-  if (!has('custom')) throw Error('Run make eez-up on this network first');
+  if (!has('custom')) throw Error('Run ./eez up on this network first');
   return Contract.at(AztecAddress.fromStringUnsafe(read('custom').router), routerArtifact(), az.wallet);
 }
 
-export async function customCall(az: AztecSession, request: CustomRequest | BatchRequest) {
-  if ('calls' in request) return customBatch(az, request);
+export async function customCall(az: AztecSession, request: CustomRequest | BatchRequest, { registerPairs = false } = {}) {
+  if ('calls' in request) return customBatch(az, request, registerPairs);
   const identity: Call = normalize(request);
   const { fromEthereum, isStatic = false } = identity;
   const sender = resolveRequestedSender(az, fromEthereum, request.sender);
@@ -220,7 +220,10 @@ export async function customCall(az: AztecSession, request: CustomRequest | Batc
   if (existing.receipt) return existing.receipt;
   let intent = existing.intent;
   const router = await customRouter(az);
-  await requireRegistration(identity);
+  // Named CLI calls can register discovery-only pairs, but only after input
+  // validation and receipt lookup. Registration can submit a transaction.
+  if (registerPairs) await registerPair(az, identity.noirApp, identity.evmApp);
+  else await requireRegistration(identity);
   if (!intent) {
     const { legs, readAnchor } = await quoteDestinations(az, router, id, [identity], false);
     const { route } = legs[0];
@@ -415,7 +418,7 @@ export async function simulateCustom(az: AztecSession, request: CustomRequest | 
   };
 }
 
-async function customBatch(az: AztecSession, request: BatchRequest) {
+async function customBatch(az: AztecSession, request: BatchRequest, registerPairs: boolean) {
   const calls: Call[] = normalizeBatch(request);
   const id = operationId(request.id);
   const { fromEthereum } = calls[0];
@@ -431,7 +434,9 @@ async function customBatch(az: AztecSession, request: BatchRequest) {
   const rpc = ethereum();
   const router = await customRouter(az);
   if (!intent) {
-    await Promise.all(calls.map(requireRegistration));
+    if (registerPairs) {
+      for (const call of calls) await registerPair(az, call.noirApp, call.evmApp);
+    } else await Promise.all(calls.map(requireRegistration));
     const { legs, readAnchor } = await quoteDestinations(az, router, id, calls, true);
     const userSignature = fromEthereum && !staticOnly ? await user.sign({ hash: await rpc.readContract({
       ...composer(), functionName: 'batchIntentHash', args: [id, true, legs],

@@ -180,7 +180,7 @@ async function reconcileMissingIntent(az: AztecSession, id: Hex, request: Reques
     return submitSignedRead(id, raw);
   }
   if (has('submitted-' + id) || has('failed-' + id) || has('attempt-' + id)) {
-    throw Error('Original intent missing for an existing operation. Check its outcome with node src/recover.ts ' + id);
+    throw Error('Original intent missing for an existing operation. Check its outcome with ./eez recover ' + id);
   }
 }
 

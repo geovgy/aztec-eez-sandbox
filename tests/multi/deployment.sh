@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start only in the empty run directory created by make test-multi.
+# Start only in the empty run directory created by ./eez test multi.
 set -euo pipefail
 test ! -e "${EEZ_RUN_DIR:?}/active"
 export EEZ_ROLLUPS=2

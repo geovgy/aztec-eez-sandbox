@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Exercise the exact JSON files produced by make eez-deploy.
+# Exercise the exact JSON files produced by ./eez deploy.
 set -euo pipefail
+cli="$PWD/eez"
 active="${EEZ_RUN_DIR:-.state}/active"
 pair=$(cd "$active/latest-pair" && pwd -P)
 rpc=$(jq -er .l1 "$active/network.json")
@@ -9,7 +10,7 @@ cast="${AZTEC_HOME:-$HOME/.aztec}/versions/6.0.0/bin/aztec-cast"
 check_call() {
   local request="$pair/$1.json" expected=$2 block receipt result
   block=$("$cast" block-number --rpc-url "$rpc")
-  make -s eez-simulate REQUEST="$request" | jq -e --arg expected "$expected" \
+  (cd "$pair" && "$cli" simulate --file "$1.json") | jq -e --arg expected "$expected" \
     '.status == "simulated" and .scope == "destination-only" and .calls[0].decoded == [$expected]' >/dev/null
   test "$block" = "$("$cast" block-number --rpc-url "$rpc")"
   receipt=$(./eez call "$request")

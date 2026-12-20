@@ -5,7 +5,7 @@ import { nativeConfig, nativeThreads, proofMode, proofWindow } from './proof-con
 import { startProverService } from './prover-service.ts';
 
 const mode = proofMode();
-if (mode === 'mock') throw Error('Use EEZ_PROOF_MODE=native or simulate with make prover-broker');
+if (mode === 'mock') throw Error('Use EEZ_PROOF_MODE=native or simulate with ./eez prover-broker');
 const count = Number(process.env.EEZ_PROVER_AGENTS ?? 1);
 async function nativeWorkers() {
   const config = { ...getProverEnvVars(), ...nativeConfig(count) };

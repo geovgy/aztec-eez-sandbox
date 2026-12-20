@@ -5,13 +5,13 @@ import { execFileSync, fork, spawn, type ChildProcess } from 'node:child_process
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { poolSuites } from '../../src/cli-args.ts';
 import { checkBrokerAddress } from '../../src/proof-config.ts';
 
-const suite = process.argv[2];
-assert.ok(['test-native-timing', 'test-native', 'test-native-joint', 'test-multi-sim'].includes(suite),
-  'Choose a native suite or test-multi-sim');
-const sim = suite === 'test-multi-sim';
-const count = sim || suite === 'test-native-joint' ? 2 : 1;
+const suite = process.argv[2]?.replace(/^test-/, '');
+assert.ok(poolSuites.includes(suite), 'Choose a native suite or multi-sim');
+const sim = suite === 'multi-sim';
+const count = sim || suite === 'native-joint' ? 2 : 1;
 const env: NodeJS.ProcessEnv = { ...process.env, EEZ_ROLLUPS: String(count), EEZ_PROOF_MODE: sim ? 'simulate' : 'native' };
 mkdirSync('.state', { recursive: true });
 if (sim) env.EEZ_PROOF_WINDOW_MS = '180000';
@@ -40,7 +40,9 @@ try {
     checkBrokerAddress(url);
     brokers.push(url);
   }
-  const test = spawn('make', [suite], { stdio: 'inherit', env: { ...env, EEZ_PROVER_BROKERS: brokers.join(',') } });
+  const test = spawn(process.execPath, ['eez', 'test', suite], {
+    stdio: 'inherit', env: { ...env, EEZ_PROVER_BROKERS: brokers.join(',') },
+  });
   const [exit] = await once(test, 'exit');
   if (exit !== 0) process.exitCode = exit ?? 1;
   else assert.ok(services.every(child => child.connected));

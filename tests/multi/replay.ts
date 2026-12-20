@@ -13,7 +13,7 @@ import { SLOT_MS, publicationTiming, type ProofClock } from '../../src/proof-tim
 import { has, read, save } from '../../src/state.ts';
 import { rejectChangedProof } from './proofs.ts';
 
-if (!process.env.EEZ_STATE || has('network')) throw Error('Use make test-multi');
+if (!process.env.EEZ_STATE || has('network')) throw Error('Run ./eez test multi');
 const input: {
   l1: string; parent: string; parentHash: Hex; timestamp: string;
   id: Hex; joint: Address; commitment: Hex; hashes: Hex[]; raw: TransactionSerialized[]; clocks: ProofClock[];

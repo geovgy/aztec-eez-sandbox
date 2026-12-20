@@ -47,38 +47,26 @@ jobs:
           brew install bash coreutils jq python
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
-      - name: Check Make command usage
+      - name: Check CLI and Make compatibility before bootstrap
         run: |
-          check_usage() {
-            local expected="$1" output
-            shift
-            if output=$(make "$@" 2>&1); then
-              printf 'Expected make %s to fail\n' "$*" >&2
-              return 1
-            fi
-            printf '%s\n' "$output"
-            [[ "$output" == *"$expected"* ]]
-          }
-          help=$(make)
-          [[ "$help" == *'make counter-demo'* && "$help" == *'./eez compose --file request.json'* ]]
-          test "$(make help)" = "$help"
-          test "$(make REQUEST=request.json)" = "$help"
-          check_usage 'make eez-register REQUEST=pair.json' eez-register
-          check_usage 'make eez-simulate REQUEST=request.json' eez-simulate
-          ./eez --help | grep -F "./eez register NAME"
+          node --test tests/cli.test.mjs
           ./eez --help | grep -F "./eez compose --file REQUEST.json"
-          if ./eez register; then exit 1; fi
-          if ./eez compose --file; then exit 1; fi
           test ! -e .state
+          test ! -e node_modules
       - name: Build, reuse the running network, and test both directions
         run: |
-          make typecheck network-up
+          ./eez typecheck
+          ./eez network up
           test node_modules -ef "$HOME/.aztec/versions/6.0.0/node_modules"
           test ! -e .work
           pid=$(cat .state/active/pid)
-          make eez-deploy
+          ./eez deploy | jq -e '(.requests | length) == 2'
           bash scripts/test-starter.sh
-          make counter-demo test-e2e test-call-tree pricebook-demo swap-demo test-routes pricebook-deploy
+          ./eez demo counter
+          ./eez test e2e call-tree routes
+          ./eez demo pricebook
+          ./eez demo swap
+          ./eez deploy pricebook | jq -e '.noirApp and .evmApp and .proxy'
           bash scripts/test-named-calls.sh
           bash scripts/test-compose-files.sh
           bash scripts/test-senders.sh
@@ -101,12 +89,22 @@ jobs:
             "$swap_app" 'swap(Field,Field,u128,u128)' \
             "$(jq -er .ercB "$swap_deployment")" "$(jq -er .ercC "$swap_deployment")" 4 8 |
             jq -e --arg id "$(jq -er .id "$bob_req")" '.id == $id and .status == "settled"'
-          make eez-register REQUEST="$active/example-pair.json"
+          ./eez recover "$swap_id" | jq -e --arg id "$swap_id" '.id == $id and .status == "settled"'
+          ./eez register --file "$active/example-pair.json"
           for request in to-aztec to-ethereum read-aztec read-ethereum batch-to-aztec batch-to-ethereum; do
             ./eez call "$active/example-$request.json"
           done
           test "$pid" = "$(cat .state/active/pid)"
-          make network-down
+          # Shutdown must wait for an in-flight operation to release its lock.
+          exec 8>.state/operation.lock
+          flock 8
+          ./eez down 8>&- &
+          stopping=$!
+          sleep 1
+          kill -0 "$pid"
+          kill -0 "$stopping"
+          exec 8>&-
+          wait "$stopping"
           while IFS= read -r rpc; do
             status=0
             curl --silent --noproxy '*' --max-time 3 --output /dev/null "$rpc" || status=$?
@@ -115,10 +113,10 @@ jobs:
       - name: Stop the local network
         if: always()
         run: |
-          if [[ -f .state/active/pid ]]; then make network-down; fi
+          if [[ -f .state/active/pid ]]; then ./eez down; fi
       - name: Run pinned EEZ conformance baseline
         run: |
-          make eez-reference
+          ./eez test reference
           git diff --exit-code --ignore-submodules=none
 
   parity:
@@ -126,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        checks: [test-parity, test-multi, test-multi-many, test-multi-sim, 'test-batch test-proof test-circuits test-prover-broker']
+        checks: [parity, multi, multi-many, multi-sim, 'batch proof circuits prover-broker']
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -135,7 +133,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Run isolated EEZ integration checks
-        run: make ${{ matrix.checks }}
+        run: ./eez test ${{ matrix.checks }}
       - name: Check the reference and tracked files
         run: git diff --exit-code --ignore-submodules=none
 
@@ -161,18 +159,18 @@ jobs:
           free -h
           if [[ "$USE_LEGACY_MSM" == true ]]; then export BB_MSM_LEGACY=1; fi
           case "$NATIVE_SUITE" in
-            strict|measure) suite=test-native-timing ;;
-            single) suite=test-native ;;
-            joint) export EEZ_SERIAL_PROVER=1; suite=test-native-joint ;;
+            strict|measure) suite=native-timing ;;
+            single) suite=native ;;
+            joint) export EEZ_SERIAL_PROVER=1; suite=native-joint ;;
             *) exit 1 ;;
           esac
           if [[ "$BROKER_AGENTS" == off ]]; then
-            make "$suite"
+            ./eez test "$suite"
           else
-            EEZ_PROVER_AGENTS="$BROKER_AGENTS" make test-prover-pool SUITE="$suite"
+            EEZ_PROVER_AGENTS="$BROKER_AGENTS" ./eez test prover-pool --suite "$suite"
           fi
       - name: Check native rejection of simulated worker output
-        run: EEZ_PROOF_MODE=native make test-prover-broker
+        run: EEZ_PROOF_MODE=native ./eez test prover-broker
       - name: Report the total and inclusion times
         if: always()
         shell: bash

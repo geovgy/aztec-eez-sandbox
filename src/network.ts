@@ -15,13 +15,11 @@ import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import { createPublicClient, http, keccak256 } from 'viem';
 import { epochDomain, honkCodeHash } from './epoch-verifier.ts';
 import { nativeConfig, proofBrokers, proofMode, proofWindow } from './proof-config.ts';
-import { CUSTOM_PROTOCOL_VERSION } from './limits.ts';
+import { CUSTOM_PROTOCOL_VERSION, PEER_PUBLISHERS } from './limits.ts';
 import { group, nodePath, save } from './state.ts';
 
-// Keep the original peer on account 6 and reserve 7 for the joint posting.
-// Every other peer needs a separate funded publisher for same-block nonces.
 const wallets = ethereumAccounts();
-const sequencers = [wallets[6], ...wallets.slice(8)];
+const sequencers = PEER_PUBLISHERS.map(index => wallets[index]);
 const count = Number(process.env.EEZ_ROLLUPS ?? 1);
 if (!Number.isInteger(count) || count < 1 || count > 1 + sequencers.length) {
   throw Error('EEZ_ROLLUPS must fit the local funded sequencer accounts (1–' + (1 + sequencers.length) + ')');

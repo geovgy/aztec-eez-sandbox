@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after make counter-demo on a version 7 sandbox.
+# Run after ./eez demo counter on a version 7 sandbox.
 set -euo pipefail
 export LOG_LEVEL=silent
 active="${EEZ_RUN_DIR:-.state}/active"
