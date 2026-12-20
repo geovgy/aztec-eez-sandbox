@@ -15,12 +15,12 @@ function fixture(t) {
   const run = join(cwd, 'run directory');
   const trace = join(cwd, 'trace');
   const env = { ...process.env, AZTEC_HOME: home, EEZ_RUN_DIR: run, TRACE: trace };
-  for (const key of ['EEZ_STATE', 'REQUEST', 'SENDER', 'APP', 'FAIL_STEP']) delete env[key];
+  for (const key of ['EEZ_STATE', 'EEZ_ROLLUPS', 'REQUEST', 'SENDER', 'APP', 'FAIL_STEP']) delete env[key];
   for (const dir of ['src', 'scripts', 'noir', 'custom-router', 'discovery-router', 'ethereum-proxy',
     'examples/custom/noir', 'examples/starter/noir', 'tests/call-tree/noir']) {
     mkdirSync(join(root, dir), { recursive: true });
   }
-  for (const file of ['package.json', 'Makefile', 'eez', 'scripts/make.mjs', 'src/sandbox.ts', 'src/cli-args.ts']) {
+  for (const file of ['package.json', 'Makefile', 'eez', 'scripts/make.mjs', 'src/sandbox.ts', 'src/cli-args.ts', 'src/limits.ts']) {
     copyFileSync(join(import.meta.dirname, '..', file), join(root, file));
   }
   // Record each command and working directory without loading the SDK.
@@ -60,7 +60,8 @@ test('help, malformed commands and missing state never bootstrap or create state
   for (const args of [
     ['compose', '--id', '0x' + 'ff'.repeat(32), 'books', 'f()'], ['compose', 'books', 'f)('],
     ['to-ethereum', '--id', '0x' + '00'.repeat(32), 'books', 'f()'],
-    ['to-ethereum', '--extra', '0x' + '01'.repeat(257), 'books', 'f()'],
+    ['to-ethereum', '--extra', '0x' + '01'.repeat(497), 'books', 'f()'],
+    ['to-ethereum', '--extra', '0x1', 'books', 'f()'],
     ['unknown', '--help'], ['compose', '--id', 'bad', 'books', 'f()'], ['compose', 'books', 'oops'],
     ['to-aztec', 'books', 'price(uint256)', '7'], ['to-ethereum', 'books', 'f()', '--callback', 'g()'],
     ['to-aztec', '--extra', '0xab', 'books', 'f()', '--callback', 'g()'],
@@ -84,7 +85,7 @@ test('ordered suites share setup, use the two distinct locks and preserve argume
     ['node', 'scripts/abis.mjs'], ['noir/aztec', 'compile'], ['network.sh', 'up'],
     ['flock', lock, 'node', 'src/e2e.ts'],
     ['custom-router/aztec', 'compile'], ['discovery-router/aztec', 'compile'], ['ethereum-proxy/aztec', 'compile'],
-    ['flock', lock, 'node', 'src/custom-cli.ts', 'up'],
+    ['flock', lock, 'node', 'src/run-nodes.ts', 'src/custom-cli.ts', 'up'],
     ['tests/call-tree/noir/aztec', 'compile'], ['flock', lock, 'node', 'tests/call-tree/test.ts'],
     ['examples/custom/noir/aztec', 'compile'], ['flock', lock, 'node', 'examples/custom/test-routes.ts'],
     ['flock', '.state/reference.lock', 'bash', 'scripts/reference.sh'],
@@ -148,7 +149,20 @@ test('Make goals run in order and share the base build, network and router', t =
     assert.equal(trace.filter(row => row[0] === program).length, 1, program);
   }
   assert.deepEqual(trace.filter(row => row[0] === 'flock').map(row => row[3]),
-    ['src/custom-cli.ts', 'src/e2e.ts', 'tests/call-tree/test.ts', 'examples/custom/test-routes.ts']);
+    ['src/run-nodes.ts', 'src/e2e.ts', 'tests/call-tree/test.ts', 'examples/custom/test-routes.ts']);
+});
+
+test('multi-up and isolated suites run their implicit CLI prerequisites', t => {
+  const { make, root, steps } = fixture(t);
+  writeFileSync(join(root, 'scripts/network.sh'), 'echo "$EEZ_ROLLUPS" >> "$TRACE"\n');
+  make(['multi-up']);
+  make(['multi-up', 'EEZ_ROLLUPS=3']);
+  assert.deepEqual(steps().filter(row => row[0] === '2' || row[0] === '3'), [['2'], ['3']]);
+  assert.equal(steps().filter(row => row[3] === 'src/run-nodes.ts').length, 2);
+  const start = steps().length;
+  make(['test-batch']);
+  assert.deepEqual(steps().slice(start).map(row => row[0]), ['bootstrap.sh', 'forge', 'node', 'noir/aztec', 'node']);
+  assert.deepEqual(steps().at(-1), ['node', 'tests/batch/test.ts']);
 });
 
 test('cold recovery, registration and batched callbacks go to the correct workers', t => {
@@ -170,6 +184,8 @@ test('cold recovery, registration and batched callbacks go to the correct worker
   cli(['register', 'books', noir, evm]);
   cli(['register', '--file=my pair.json']);
   cli(['call', 'my request.json']);
+  const maxExtra = ['to-ethereum', '--extra', '0x' + '01'.repeat(496), 'books', 'f()'];
+  cli(maxExtra);
   const batch = ['to-aztec', 'books', 'f()', '--callback', 'g(address)', '@proxy', '--then', '--static', 'books', 'h()'];
   cli(batch);
   const [recovery, ...calls] = steps();
@@ -181,6 +197,7 @@ test('cold recovery, registration and batched callbacks go to the correct worker
     ['register', 'books', noir, evm],
     ['register', join(cwd, 'my pair.json')],
     ['call', join(cwd, 'my request.json')],
+    maxExtra,
     batch,
   ]);
 });

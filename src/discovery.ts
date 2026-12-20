@@ -5,15 +5,16 @@ import { startAnvil } from '@aztec-labs/ethereum/test';
 import {
   type Address, type Hex, createTestClient, decodeAbiParameters, decodeFunctionData, encodeAbiParameters,
   encodeDeployData, encodeFunctionData, getAddress, http, parseAbi, parseAbiParameters, publicActions,
-  toFunctionSelector, zeroHash,
+  toFunctionSelector, toHex, zeroHash,
 } from 'viem';
 import { foundry } from 'viem/chains';
 import { deployer, ethereum, settlementABI } from './ethereum.ts';
-import { artifact, read, root } from './state.ts';
+import { artifact, read, root, rollupId } from './state.ts';
 import { children, rollbackMasks, staticRoot, type Inspect, type UnquotedCall } from './call-tree.ts';
+import type { GasSchedule } from './gas.ts';
 import { virtualAddress } from './custom-codec.ts';
 
-export type OuterCall = { to: Address; data: Hex };
+export type OuterCall = { to: Address; data: Hex; gas?: Partial<GasSchedule> };
 export type Frame = { from: Address; to?: Address; type: string; input: Hex; output?: Hex; value?: Hex; calls?: Frame[]; error?: string; revertReason?: string };
 const functions = parseAbi([
   'function executeCrossChainCall(address source, bytes data) returns (bytes)',
@@ -29,7 +30,7 @@ const replayABI = parseAbi([
 const staticReceiver = toFunctionSelector(replayABI[2]);
 const mutableReplay = toFunctionSelector(replayABI[3]);
 const markers = new Set([toFunctionSelector(replayABI[1]), staticReceiver]);
-const rowsABI = parseAbiParameters('(uint256 parent,uint256 scope,uint256 afterWrite,address proxy,address source,address target,bool fromEthereum,bool isStatic,bool success,bool ready,uint32 rollback,bytes data,bytes result)[]');
+const rowsABI = parseAbiParameters('(uint256 parent,uint256 scope,uint256 afterWrite,address proxy,address source,address target,bool fromEthereum,bool isStatic,bool success,bool ready,uint32 rollback,uint32 deliveryGas,bytes data,bytes result)[]');
 
 export function proxyCalls(frame: Frame, managers: Set<string>, parent?: Frame, rollback: number[] = [],
   nextFrame = { id: 0 }): {
@@ -79,7 +80,12 @@ function replayPosition(plan: readonly UnquotedCall[], id: number) {
     for (const sibling of children(plan, scope)) {
       if (sibling.id >= boundary) break;
       if (!sibling.call.isStatic && sibling.call.success &&
-          (sibling.call.rollback & plan[boundary - 1].rollback) === sibling.call.rollback) afterWrite = sibling.id;
+          (sibling.call.rollback & plan[boundary - 1].rollback) === sibling.call.rollback) {
+        // The replay contract sets lastWrite to the row it actually
+        // matched. Reusing a rolled-back sibling leaves that physical ID.
+        const prior = sibling.call.replayOf;
+        afterWrite = prior && plan[prior - 1].parent === scope ? prior : sibling.id;
+      }
     }
   }
   return { scope: BigInt(scope), afterWrite: BigInt(afterWrite) };
@@ -96,7 +102,7 @@ function findReceiver(frame: Frame, manager: Address, id: number): Frame | undef
 }
 
 export async function withEthereumReplay<T>(outer: OuterCall | undefined, sender: Address | undefined,
-  use: (inspect: Inspect) => Promise<T>) {
+  use: (inspect: Inspect) => Promise<T>, routes?: readonly { id: number; settlement: Address }[]) {
   const rpc = ethereum();
   const d = read('deployment');
   const block = await rpc.getBlock();
@@ -114,31 +120,39 @@ export async function withEthereumReplay<T>(outer: OuterCall | undefined, sender
     if (!code || !router) throw Error('Could not initialize EEZ discovery fork');
     await fork.setCode({ address: manager, bytecode: router });
     const managers = new Set([manager.toLowerCase(), d.registry.toLowerCase()]);
-    const installed = new Map<Hex, Address>();
-    const proxyFor = async (noir: Hex) => {
-      const existing = installed.get(noir);
+    const installed = new Map<string, Address>();
+    const localId = Number(rollupId());
+    const proxyFor = async (noir: Hex, id = localId) => {
+      const key = id + '/' + noir;
+      const existing = installed.get(key);
       if (existing) return existing;
       const proxy = await fork.readContract({ address: d.registry, abi: artifact('EEZ').abi,
-        functionName: 'computeCrossChainProxyAddress', args: [virtualAddress(noir), 1n] });
+        functionName: 'computeCrossChainProxyAddress', args: [virtualAddress(noir), BigInt(id)] });
       await fork.setCode({ address: proxy, bytecode: code });
-      installed.set(noir, proxy);
+      installed.set(key, proxy);
       return proxy;
     };
     const inspect: Inspect = async (plan, focus) => {
       const rows = await Promise.all(plan.map(async (call, i) => ({
-        ...call, parent: BigInt(call.parent),
+        ...call, parent: BigInt(call.parent), deliveryGas: call.gas?.ethereum ?? 0,
         ...(call.fromEthereum ? replayPosition(plan, i + 1) : { scope: 0n, afterWrite: 0n }),
-        proxy: await proxyFor(call.noirApp), source: call.evmApp, target: call.evmApp,
+        proxy: await proxyFor(call.noirApp, call.rollupId), source: call.evmApp, target: call.evmApp,
         result: call.result ?? '0x',
         success: call.success ?? true,
         ready: call.result !== undefined,
       })));
       await fork.setCode({ address: table, bytecode: encodeAbiParameters(rowsABI, [rows]) });
       const trace: Frame = await fork.transport.request({ method: 'debug_traceCall', params: [
-        { from: sender ?? deployer.address, ...(outer ?? {
+        { gas: toHex(!outer && read('network').highGas ? 50_000_000n : 16_777_216n),
+          from: sender ?? deployer.address, ...(outer ? { to: outer.to, data: outer.data } : {
           to: manager, data: encodeFunctionData({ abi: replayABI, functionName: 'replayAztecOrigin' }),
         }) }, 'latest', { tracer: 'callTracer' },
       ] });
+      const failedPreflight = (f: Frame): boolean =>
+        !!(f.error && f.to?.toLowerCase() === d.registry.toLowerCase() &&
+          f.input.startsWith(toFunctionSelector('checkDelivery(uint64,uint256)'))) ||
+        (f.calls ?? []).some(failedPreflight);
+      if (failedPreflight(trace)) throw Error('Insufficient Ethereum gas for the requested delivery cap');
       const destinationOf = (frame: Frame, id: number) => frame.calls?.find(child =>
         child.to?.toLowerCase() === rows[id - 1].proxy.toLowerCase())?.calls?.find(child =>
         child.to?.toLowerCase() === rows[id - 1].target.toLowerCase());
@@ -188,12 +202,18 @@ export async function withEthereumReplay<T>(outer: OuterCall | undefined, sender
           if (earlier >= 0 && (seen[earlier].call.success === false ||
               (rollbacks[earlier] & ~rollbacks[seen.length]) !== 0)) return { retry: Number(row), rollbacks };
         }
-        const noirApp = await fork.readContract({ address: d.settlement, abi: settlementABI(),
-          functionName: 'noirForProxy', args: [next.proxy] });
-        if (noirApp === zeroHash) throw Error('Unknown Aztec target for ' + next.proxy + '. Register its Noir address first');
-        return { missing: { fromEthereum: true, noirApp, evmApp: next.source, data: next.data, isStatic: next.isStatic }, rollbacks };
+        for (const route of routes ?? [{ id: localId, settlement: d.settlement }]) {
+          const noirApp = await fork.readContract({ address: route.settlement, abi: settlementABI(),
+            functionName: 'noirForProxy', args: [next.proxy] });
+          if (noirApp === zeroHash) continue;
+          return { missing: { fromEthereum: true, ...(routes ? { rollupId: route.id } : {}),
+            noirApp, evmApp: next.source, data: next.data, isStatic: next.isStatic }, rollbacks };
+        }
+        throw Error('Unknown Aztec target for ' + next.proxy + '. Register its Noir address first');
       }
-      if (!focus && frame.error) throw Error('Outer call reverted in discovery: ' + (frame.revertReason ?? frame.error));
+      if (!focus && frame.error) {
+        throw Error('Outer call reverted in discovery: ' + (frame.revertReason ?? frame.error), { cause: frame.output });
+      }
       for (const [i, { call }] of seen.entries()) {
         if (call.success === undefined) continue;
         const evmFrame = calls[i].frame;

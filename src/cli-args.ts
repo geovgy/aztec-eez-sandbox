@@ -1,6 +1,7 @@
 // Syntax is shared by the launcher and the locked worker. Keep it independent
 // of deployment state, generated artifacts and the Aztec toolchain.
 import { resolve } from 'node:path';
+import { MAX_PAYLOAD_BYTES } from './limits.ts';
 
 export class UsageError extends Error {}
 
@@ -95,7 +96,9 @@ function namedRow(row: string[], toAztec: boolean, index: number) {
     if (flag === '--static' && !isStatic) isStatic = true;
     else if (flag === '--extra' && !toAztec && !extra) {
       extra = valueFor(flag, row.shift());
-      if (!/^0x(?:[0-9a-f]{2}){0,256}$/i.test(extra)) throw new UsageError('Expected --extra HEX of at most 256 bytes');
+      if (extra.length > 2 + 2 * MAX_PAYLOAD_BYTES || !/^0x(?:[0-9a-f]{2})*$/i.test(extra)) {
+        throw new UsageError(`Expected --extra HEX of at most ${MAX_PAYLOAD_BYTES} bytes`);
+      }
     } else throw new UsageError('Unexpected or repeated call option: ' + flag);
   }
   const name = row.shift();

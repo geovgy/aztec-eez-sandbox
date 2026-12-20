@@ -13,6 +13,7 @@ pub contract SourceRouter {
     global MAX_ROWS: u32 = 16;
     global WIDTH: u32 = 20;
     global MAX_GAS: u32 = 4294967295;
+    global SENDER_FACTOR: Field = 18446744073709551616;
 
     // Row layout: parent, inclusive subtree end, direction, static, ready,
     // Noir address, EVM address, selector, key or outcome hash, success, bytes.
@@ -61,16 +62,19 @@ pub contract SourceRouter {
     fn proxy_for(target: Field) -> AztecAddress { self.storage.proxies.at(target).read() }
 
     #[external("public")]
-    fn begin(id: Field, from_ethereum: bool, probe: u32, count: u32, rows: [[Field; 28]; 16]) {
+    fn begin(id: Field, from_ethereum: bool, probe: u32, count: u32, l2_gas: u32, da_gas: u32, rows: [[Field; 28]; 16]) {
         let sender = self.msg_sender();
         let operator = sender == self.storage.operator.read();
         assert(operator | ((!from_ethereum) & ((sender == self.storage.user.read()) |
             (sender == self.storage.alternate.read()))), "unexpected composition sender");
         assert((id != 0) & (self.storage.operation.read() == 0), "operation active");
-        assert((count <= MAX_ROWS) & (probe <= count), "invalid tree size");
+        // The high bit opts the entire (signed) program into observed
+        // outgoing gas. The low bits still select a discovery row.
+        assert((count <= MAX_ROWS) & ((probe & 0x7fffffff) <= count), "invalid tree size");
         self.storage.operation.write(id);
         self.storage.initiator.write(sender);
         self.storage.from_ethereum.write(from_ethereum);
+        let default_gas = (l2_gas as u64) | ((da_gas as u64) << 32);
         self.storage.cursor.write(1);
         self.storage.mutable_position.write(0);
         self.storage.count.write(count);
@@ -91,11 +95,15 @@ pub contract SourceRouter {
                     assert((rows[parent - 1][3] == 0) | (row[3] == 1), "mutable child of static call");
                 }
                 let length = row[10] as u32;
-                assert(length <= 256, "invalid EEZ buffer");
+                // The nine-bit length selects either the original two
+                // limbs per ABI word or 31 bytes per field for wide buffers.
+                assert((length as Field == row[10]) & (length <= 496), "invalid EEZ buffer");
+                let width = if length <= 256 { 16 } else { 31 };
                 let base = index * WIDTH;
                 let mut present: u128 = 0;
                 for j in 0..16 {
-                    if (j * 16 < length) & (row[j + 11] != 0) {
+                    if j * width >= length { break; }
+                    if row[j + 11] != 0 {
                         present = present | ((1 as u128) << (j as u128));
                         self.storage.rows.at(base + j + 3).write(row[j + 11]);
                     }
@@ -106,11 +114,20 @@ pub contract SourceRouter {
                     ((row[3] as u128) << 11) | ((row[4] as u128) << 12) |
                     ((row[7] as u128) << 13) | ((length as u128) << 45) | (present << 54) |
                     ((row[9] as u128) << 70) | ((((row[2] == 1) & (row[8] != 0)) as u128) << 71) |
-                    ((row[27] as u128) << 72);
+                    (((row[27] as u128) & 0x7fffffffff) << 72);
                 self.storage.rows.at(base).write(meta as Field);
                 if row[2] == 1 {
                     self.storage.rows.at(base + 1).write(row[5]);
-                    self.storage.rows.at(base + 2).write(row[6]);
+                    // Bits 39..102 of flags hold the two per-delivery u32
+                    // limits. Bit 103 distinguishes explicit zeros from the
+                    // default. A 160-bit sender leaves room for both limits
+                    // in its existing slot without changing lookup identity.
+                    let limits = (row[27] as u128) >> 39;
+                    assert((limits >> 64) <= 1, "invalid gas flags");
+                    let gas = if (limits >> 64) == 1 { limits as u64 } else { default_gas };
+                    let packed = row[6] * SENDER_FACTOR + gas as Field;
+                    assert(self.internal.sender(packed) == row[6], "invalid packed EEZ sender");
+                    self.storage.rows.at(base + 2).write(packed);
                     if row[8] != 0 { self.storage.rows.at(base + 19).write(row[8]); }
                 } else {
                     self.storage.rows.at(base + 1).write(row[8]);
@@ -124,7 +141,7 @@ pub contract SourceRouter {
     fn finish(id: Field) {
         assert((id != 0) & (id == self.storage.operation.read())
             & (self.msg_sender() == self.storage.initiator.read()), "unexpected composition end");
-        assert(self.storage.probe.read() == 0, "probe did not reach its result");
+        assert((self.storage.probe.read() & 0x7fffffff) == 0, "probe did not reach its result");
         self.internal.finish_outgoing(0);
         assert(self.storage.cursor.read() == self.storage.count.read() + 1, "unused EEZ entries");
         self.storage.operation.write(0);
@@ -148,7 +165,7 @@ pub contract SourceRouter {
         else if offset == 3 { ((meta >> 11) & 1) as Field }
         else if offset == 4 { ((meta >> 12) & 1) as Field }
         else if offset == 5 { self.storage.rows.at(base + 1).read() }
-        else if offset == 6 { self.storage.rows.at(base + 2).read() }
+        else if offset == 6 { self.internal.sender(self.storage.rows.at(base + 2).read()) }
         else if offset == 7 { ((meta >> 13) & 0xffffffff) as Field }
         else if offset == 8 { ((meta >> 70) & 1) as Field }
         else if offset == 9 { ((meta >> 71) & 1) as Field }
@@ -160,13 +177,23 @@ pub contract SourceRouter {
     }
 
     #[internal("public")]
+    fn sender(packed: Field) -> Field {
+        (packed - (packed as u64) as Field) / SENDER_FACTOR
+    }
+
+    #[internal("public")]
     fn bytes_at(index: u32) -> [Field; 17] {
+        self.internal.row_bytes(index, self.storage.rows.at(index * WIDTH).read() as u128)
+    }
+
+    #[internal("public")]
+    fn row_bytes(index: u32, meta: u128) -> [Field; 17] {
         let base = index * WIDTH;
-        let meta = self.storage.rows.at(base).read() as u128;
-        let present = (meta >> 54) as u32;
+        let present = ((meta >> 54) & 0xffff) as u32;
         let mut bytes = [0; 17];
         bytes[0] = ((meta >> 45) & 511) as Field;
         for j in 0..16 {
+            if (present >> j) == 0 { break; }
             if ((present >> j) & 1) == 1 { bytes[j + 1] = self.storage.rows.at(base + j + 3).read(); }
         }
         bytes
@@ -189,13 +216,17 @@ pub contract SourceRouter {
 
     #[internal("public")]
     fn walk_children(parent: u32, end: u32, active: u32) {
+        let mut index = self.storage.cursor.read();
+        let focus = (self.storage.probe.read() & 0x7fffffff);
         for _ in 0..MAX_ROWS {
-            let index = self.storage.cursor.read();
             if index >= end { break; }
-            if self.internal.field_at(index, 0) != parent as Field { break; }
-            assert(self.internal.field_at(index, 2) == 1, "expected inbound EEZ call");
-            let pending = (self.internal.field_at(index, 10) as u32) & !active;
+            let meta = self.storage.rows.at(index * WIDTH).read() as u128;
+            if (meta & 31) != parent as u128 { break; }
+            assert(((meta >> 10) & 1) == 1, "expected inbound EEZ call");
+            let pending = (((meta >> 72) & 0x7fffffff) as u32) & !active;
+            let last = ((meta >> 5) & 31) as u32;
             if pending != 0 {
+                if self.storage.cursor.read() != index { self.storage.cursor.write(index); }
                 let bit = pending & (!pending + 1);
                 let mut next = index;
                 for _ in 0..MAX_ROWS {
@@ -207,37 +238,51 @@ pub contract SourceRouter {
                 let method = comptime { FunctionSelector::from_signature("revert_span(u32,u32,u32)") };
                 avm::call(MAX_GAS, MAX_GAS, self.address, [method.to_field(), parent as Field, next as Field, (active | bit) as Field]);
                 self.internal.check_rollback();
-                self.storage.cursor.write(next);
-            } else if self.internal.field_at(index, 3) == 1 {
-                self.internal.read_tree(index);
+                index = next;
+            } else if ((meta >> 11) & 1) == 1 {
+                // A quoted static leaf has no callback window. Keep the
+                // cursor local across consecutive leaves. A focused probe
+                // still needs its scope to discover any new callbacks.
+                if (index == last) & (focus != index) {
+                    let result = self.internal.deliver(index, true, meta);
+                    self.internal.verify_result(index, meta, result);
+                } else {
+                    self.internal.read_tree(index);
+                }
+                index = last + 1;
             } else {
                 self.storage.cursor.write(index + 1);
                 let old = self.storage.scope.read();
                 let old_position = self.storage.mutable_position.read();
                 self.storage.scope.write(index);
-                self.storage.mutable_position.write(0);
-                let result = self.internal.deliver(index, false);
-                self.internal.verify_result(index, result);
-                if result[0] == 0 {
-                    self.storage.cursor.write((self.internal.field_at(index, 1) as u32) + 1);
-                } else {
+                if old_position != 0 { self.storage.mutable_position.write(0); }
+                let result = self.internal.deliver(index, false, meta);
+                self.internal.verify_result(index, meta, result);
+                if result[0] == 1 {
                     self.internal.finish_outgoing(index);
-                    assert(self.storage.cursor.read() == (self.internal.field_at(index, 1) as u32) + 1, "unused Aztec EEZ callbacks");
+                    assert(self.storage.cursor.read() == last + 1, "unused Aztec EEZ callbacks");
                 }
                 self.storage.scope.write(old);
-                self.storage.mutable_position.write(old_position);
+                if self.storage.mutable_position.read() != old_position {
+                    self.storage.mutable_position.write(old_position);
+                }
+                index = last + 1;
             }
         }
+        if self.storage.cursor.read() != index { self.storage.cursor.write(index); }
     }
 
     #[internal("public")]
-    fn deliver(index: u32, is_static: bool) -> [Field; 20] {
-        let app = self.internal.field_at(index, 5);
-        let sender = self.internal.field_at(index, 6);
-        let selector = self.internal.field_at(index, 7);
+    fn deliver(index: u32, is_static: bool, meta: u128) -> [Field; 20] {
+        let app = self.storage.rows.at(index * WIDTH + 1).read();
+        let packed = self.storage.rows.at(index * WIDTH + 2).read();
+        let sender = self.internal.sender(packed);
+        let selector = ((meta >> 13) & 0xffffffff) as Field;
         let router = self.storage.inbound_router.read();
-        let method = comptime { FunctionSelector::from_signature("deliver_tree(u32,Field,Field,u32,[Field;17])") };
-        let calldata = [method.to_field(), index as Field, app, sender, selector].concat(self.internal.bytes_at(index));
+        let delivery = packed as u64;
+        let method = comptime { FunctionSelector::from_signature("deliver_tree(u32,Field,Field,u32,[Field;17],u32,u32)") };
+        let calldata = [method.to_field(), index as Field, app, sender, selector].concat(self.internal.row_bytes(index, meta))
+            .concat([(delivery & 0xffffffff) as Field, (delivery >> 32) as Field]);
         if is_static {
             avm::call_static(MAX_GAS, MAX_GAS, router, calldata);
         } else {
@@ -265,19 +310,17 @@ pub contract SourceRouter {
     }
 
     #[internal("public")]
-    fn verify_result(index: u32, outcome: [Field; 20]) {
-        let id = self.storage.operation.read();
-        if self.storage.probe.read() == index {
-            let probe = [0x45455a07, id, index as Field].concat(outcome);
+    fn verify_result(index: u32, meta: u128, outcome: [Field; 20]) {
+        if (self.storage.probe.read() & 0x7fffffff) == index {
+            let probe = [0x45455a07, self.storage.operation.read(), index as Field].concat(outcome);
             // AVM can report the original child revert instead of this
             // synthetic assertion. Simulation debug logs retain the probe.
             debug_log_format("EEZ discovery {}", probe);
             assert(false, probe);
         }
-        assert(self.internal.field_at(index, 8) == outcome[0], "Aztec EEZ call outcome changed");
-        let digest = poseidon2_hash(outcome);
-        if self.internal.field_at(index, 9) == 1 {
-            assert(self.storage.rows.at(index * WIDTH + 19).read() == digest, "Aztec EEZ response changed");
+        assert(((meta >> 70) & 1) as Field == outcome[0], "Aztec EEZ call outcome changed");
+        if ((meta >> 71) & 1) == 1 {
+            assert(self.storage.rows.at(index * WIDTH + 19).read() == poseidon2_hash(outcome), "Aztec EEZ response changed");
         }
     }
 
@@ -330,20 +373,22 @@ pub contract SourceRouter {
     #[internal("public")]
     fn read_tree(first: u32) {
         let end = self.internal.field_at(first, 1) as u32;
-        let focus = self.storage.probe.read();
+        let focus = (self.storage.probe.read() & 0x7fffffff);
         if (focus >= first) & (focus <= end) {
-            assert(self.internal.field_at(focus, 2) == 1, "invalid static probe");
+            let meta = self.storage.rows.at(focus * WIDTH).read() as u128;
+            assert(((meta >> 10) & 1) == 1, "invalid static probe");
             self.storage.static_scope.write(focus);
-            let result = self.internal.deliver(focus, true);
-            self.internal.verify_result(focus, result);
+            let result = self.internal.deliver(focus, true, meta);
+            self.internal.verify_result(focus, meta, result);
         } else {
             for i in 0..MAX_ROWS {
                 let index = first + i;
                 if index > end { break; }
-                if self.internal.field_at(index, 2) == 1 {
+                let meta = self.storage.rows.at(index * WIDTH).read() as u128;
+                if ((meta >> 10) & 1) == 1 {
                     self.storage.static_scope.write(index);
-                    let result = self.internal.deliver(index, true);
-                    self.internal.verify_result(index, result);
+                    let result = self.internal.deliver(index, true, meta);
+                    self.internal.verify_result(index, meta, result);
                 }
             }
         }
@@ -364,11 +409,12 @@ pub contract SourceRouter {
         for i in 0..MAX_ROWS {
             let index = first + i;
             if index > end { break; }
-            if self.internal.field_at(index, 2) == 1 {
-                assert((self.internal.field_at(index, 3) == 1) & (self.internal.field_at(index, 9) == 1),
+            let meta = self.storage.rows.at(index * WIDTH).read() as u128;
+            if ((meta >> 10) & 1) == 1 {
+                assert((((meta >> 11) & 1) == 1) & (((meta >> 71) & 1) == 1),
                     "missing static callback commitment");
                 self.storage.static_scope.write(index);
-                let observed = self.internal.deliver(index, true);
+                let observed = self.internal.deliver(index, true, meta);
                 matches = matches & (self.storage.rows.at(index * WIDTH + 19).read() == poseidon2_hash(observed));
             }
         }
@@ -414,15 +460,26 @@ pub contract SourceRouter {
     }
 
     #[external("public")]
-    fn resolve(source: AztecAddress, target: Field, selector: u32, args: [Field; 17], is_static: bool) -> (bool, [Field; 17], u32) {
+    fn resolve(source: AztecAddress, target: Field, selector: u32, args: [Field; 17], is_static: bool) -> (bool, [Field; 17], u32, u64) {
         let id = self.storage.operation.read();
         assert((target != 0) & (id != 0) & (target == self.storage.destinations.at(self.msg_sender()).read()),
             "unexpected proxy or operation");
+        // Match EEZL2's hash point in both modes. Validate the proxy and
+        // read the policy first, then sample L2 followed by DA immediately
+        // before forming the key. No value transfer occurs in this adapter.
+        let observed = (self.storage.probe.read() >> 31) == 1;
+        let call_gas = if observed {
+            let l2 = self.context.l2_gas_left();
+            let da = self.context.da_gas_left();
+            (l2 as u64) | ((da as u64) << 32)
+        } else { 0 };
         let call = [source.to_field(), target, selector as Field].concat(args);
-        let key = poseidon2_hash([is_static as Field].concat(call));
-        if avm::is_static_call() {
+        let key = poseidon2_hash([is_static as Field + 2 * call_gas as Field].concat(call));
+        let read_only = avm::is_static_call();
+        let parent = if read_only { self.storage.static_scope.read() } else { self.storage.scope.read() };
+        if observed { debug_log_format("EEZ gas {}", [id, parent as Field, call_gas as Field]); }
+        if read_only {
             assert(is_static, "mutable reply inside static Aztec scope");
-            let parent = self.storage.static_scope.read();
             assert(parent > 0, "missing static EEZ scope");
             let end = self.internal.field_at(parent, 1) as u32;
             let mut match_index = 0;
@@ -438,9 +495,8 @@ pub contract SourceRouter {
                 assert(false, probe);
             }
             assert(self.internal.field_at(match_index, 4) == 1, "unquoted static reply");
-            (self.internal.field_at(match_index, 8) == 1, self.internal.bytes_at(match_index), match_index)
+            (self.internal.field_at(match_index, 8) == 1, self.internal.bytes_at(match_index), match_index, call_gas)
         } else {
-            let parent = self.storage.scope.read();
             // Skipping stale plan rows must not move the live lookup window.
             // AVM rolls this position back together with the enclosing writes.
             let after_write = self.storage.mutable_position.read() as Field;
@@ -490,7 +546,7 @@ pub contract SourceRouter {
                 }
                 assert(self.internal.field_at(index, 4) == 1, "unquoted Ethereum reply");
             }
-            (self.internal.field_at(selected, 8) == 1, self.internal.bytes_at(selected), selected)
+            (self.internal.field_at(selected, 8) == 1, self.internal.bytes_at(selected), selected, call_gas)
         }
     }
 

@@ -43,6 +43,16 @@ pub contract TreeCounter {
     }
 
     #[external("public")]
+    fn read_gas_bands() {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        let proxy = EthereumProxy::at(self.storage.proxy.read());
+        let low = self.call(proxy.static_call_ethereum(0x57de26a4, [0; 17]));
+        assert((low[0] == 32) & (low[2] == 1), "low gas band changed");
+        let high = self.call(proxy.static_call_ethereum(0x57de26a4, [0; 17]));
+        assert((high[0] == 32) & (high[2] == 2), "high gas band changed");
+    }
+
+    #[external("public")]
     fn static_rate_changes() {
         assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
         let _ = self.internal.read_changing_rates();
@@ -226,6 +236,85 @@ pub contract TreeCounter {
     }
 
     #[external("public")]
+    fn catch_frame_failure() {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        let (success, data) = self.call(EthereumProxy::at(self.storage.proxy.read()).try_call_ethereum(0x52f673be, [0; 17]));
+        // ABI FrameFailed(2), including the child result from the reverted frame.
+        let mut expected = [0; 17];
+        expected[0] = 36;
+        expected[1] = 42841741444940118278863505858404286464;
+        expected[3] = 158456325028528675187087900672;
+        assert(!success & (data == expected), "wrong failure");
+        assert(self.storage.ticks.read() == 0, "remote callback survived");
+    }
+
+    #[external("public")]
+    fn expect_shortage() {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        let mut args = [0; 17];
+        args[0] = 32;
+        args[2] = 1;
+        let (success, data) = self.call(EthereumProxy::at(self.storage.proxy.read()).try_call_ethereum(0xb20eb4c4, args));
+        assert(!success & (data == [0; 17]), "expected empty EVM OOG revert");
+    }
+
+    #[internal("public")]
+    fn bump_ethereum(delta: Field) -> Field {
+        let mut args = [0; 17];
+        args[0] = 32;
+        args[2] = delta;
+        let reply = self.call(EthereumProxy::at(self.storage.proxy.read()).call_ethereum(0xb20eb4c4, args));
+        assert((reply[0] == 32) & (reply[1] == 0), "bad bump result");
+        reply[2]
+    }
+
+    #[internal("public")]
+    fn observe_and_bump(delta: Field) -> Field {
+        let mut args = [0; 17];
+        args[0] = 64;
+        args[2] = 1;
+        args[4] = delta;
+        let reply = self.call(EthereumProxy::at(self.storage.proxy.read()).call_ethereum(0x63fba743, args));
+        assert((reply[0] == 32) & (reply[1] == 0), "bad observeAndBump result");
+        reply[2]
+    }
+
+    #[internal("public")]
+    fn run_group(group: u32) {
+        let method = comptime { FunctionSelector::from_signature("rollback_group(u32)") };
+        avm::call(4294967295, 4294967295, self.address, [method.to_field(), group as Field]);
+        let success = avm::success_copy();
+        let data = avm::returndata_copy(0, avm::returndata_size());
+        assert(!success & (data.len() == 1), "expected caught rollback");
+        assert(data[0] == 0xa3745cf6, "expected GroupUndone()");
+    }
+
+    #[external("public")]
+    fn rollback_group(group: u32) {
+        assert(self.msg_sender() == self.address, "only fixture");
+        if group == 0 {
+            assert(self.internal.read_ethereum_total() == 0, "wrong starting value");
+            assert(self.internal.bump_ethereum(5) == 5, "wrong provisional write");
+        } else if group == 1 {
+            assert(self.internal.bump_ethereum(1) == 1, "wrong outer value");
+            self.internal.run_group(2);
+            assert(self.internal.observe_and_bump(8) == 9, "inner rollback failed");
+        } else {
+            assert(self.internal.bump_ethereum(2) == 3, "wrong first inner value");
+            assert(self.internal.bump_ethereum(4) == 7, "wrong second inner value");
+        }
+        avm::revert([0xa3745cf6]);
+    }
+
+    #[external("public")]
+    fn rollback_and_continue(nested: bool) {
+        assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
+        self.internal.run_group(nested as u32);
+        assert(self.internal.bump_ethereum(1) == 1, "outer rollback failed");
+        if nested { assert(self.internal.observe_and_bump(16) == 17, "wrong final value"); }
+    }
+
+    #[external("public")]
     fn retry_static_after_remote_write(keep_write: bool) {
         assert(self.msg_sender() == self.storage.owner.read(), "unexpected Aztec caller");
         let initial = self.storage.ticks.read();
@@ -332,6 +421,12 @@ pub contract TreeCounter {
     fn eez_receive(sender: Field, selector: u32, args: [Field; 17]) -> [Field; 17] {
         assert((self.msg_sender() == self.storage.router.read()) & (sender == self.storage.ethereum.read()),
             "unexpected EEZ caller");
+        if selector == 0xcf3e507b { avm::revert([0x45455a08].concat(args)); }
+        if selector == 0x94ba9056 { args } else { self.internal.handle(selector, args) }
+    }
+
+    #[internal("public")]
+    fn handle(selector: u32, args: [Field; 17]) -> [Field; 17] {
         let hops = args[2] as u32;
         let value = if selector == 0x1e07a034 {
             let _ = self.internal.step(hops);
@@ -340,8 +435,16 @@ pub contract TreeCounter {
         } else if selector == 0x89294374 {
             avm::revert([111, 222]);
             0
+        } else if selector == 0xb20eb4c4 {
+            let next = self.storage.ticks.read() + args[2] as u128;
+            self.storage.ticks.write(next);
+            next
         } else if selector == 0xcd84b722 {
-            self.internal.step(hops)
+            let total = self.internal.step(hops);
+            // The counter slot may have been written by the outer receiver
+            // already. A leaf event always consumes its own DA allowance.
+            if hops == 0 { self.context.emit_public_log_unsafe(0x5449434b, [total as Field]); }
+            total
         } else if selector == 0x785f659f {
             self.internal.read_changing_rates()
         } else if (selector == 0x999b93af) | (selector == 0x7b3856af) {

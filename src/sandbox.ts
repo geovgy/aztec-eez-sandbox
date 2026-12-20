@@ -80,7 +80,7 @@ export function down() {
 export const up = once(({ progress = false } = {}) => {
   network();
   for (const dir of ['custom-router', 'discovery-router', 'ethereum-proxy']) compile(dir);
-  operation('src/custom-cli.ts', ['up'], { progress });
+  operation('src/run-nodes.ts', ['src/custom-cli.ts', 'up'], { progress });
 });
 
 export const pricebook = once(() => {

@@ -16,8 +16,8 @@ if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
   # Invalid encoded arguments must fail before the first named call can register the pair.
   rpc=$(jq -er .l1 "$active/network.json")
   block=$("$cast_bin" block-number --rpc-url "$rpc")
-  if error=$(./eez to-ethereum books 'price(bytes)' "0x$(printf '%0514d' 0)" 2>&1); then exit 1; fi
-  [[ "$error" == *'EEZ buffer exceeds 256 bytes'* ]]
+  if error=$(./eez to-ethereum books 'price(bytes)' "0x$(printf '%0994d' 0)" 2>&1); then exit 1; fi
+  [[ "$error" == *'EEZ buffer exceeds 496 bytes'* ]]
   [[ $("$cast_bin" block-number --rpc-url "$rpc") == "$block" ]]
 
   # The stored proxy works even before the first buy.

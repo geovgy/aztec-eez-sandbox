@@ -1,6 +1,6 @@
 # One CLI for the Aztec EEZ sandbox
 
-[`./eez`](../eez) runs the sandbox workflow from a local checkout. The [Makefile](../Makefile) keeps the existing target names as compatibility wrappers. Use `./eez --help` to see the full command list, even on a fresh clone.
+[`./eez`](../eez) runs the sandbox workflow from a local checkout. The [Makefile](../Makefile) keeps the original target names as compatibility wrappers. Run `make help` for the additional multi-rollup, parity and proving workflows. Use `./eez --help` to see the full command list, even on a fresh clone.
 
 ## Running a price-book purchase
 
@@ -30,7 +30,7 @@ The starter uses explicit routes. Use `compose --file` for outer calls and order
 | `make bootstrap` | `./eez bootstrap` | Install or reuse the pinned toolchain and fetch submodules. |
 | `make build`, `make typecheck` | `./eez build`, `./eez typecheck` | Generate ABIs before checking TypeScript. |
 | `make network-up` | `./eez network up` | Start or reuse Aztec and Anvil with base deployments. |
-| `make eez-up` | `./eez up` | Also compile and enable the EEZ router and proxies. |
+| `make eez-up` | `./eez up` | Also compile and enable the EEZ router and proxies on every node. |
 | `make network-down` | `./eez down` | Stop the owned network without a build. |
 | `make eez-deploy [APP=examples/my-app]` | `./eez deploy [--app examples/my-app]` | Default to `examples/starter`. Deploy a fresh pair and update `latest-pair` on success. |
 | `make pricebook-build`, `make pricebook-deploy` | `./eez build pricebook`, `./eez deploy pricebook` | Both start or reuse EEZ. |
@@ -51,11 +51,11 @@ For example, `./eez deploy pricebook` runs these steps in order.
 
 1. [Bootstrap](../scripts/bootstrap.sh) checks for `flock`, installs or reuses Aztec 6.0.0, links the shared `node_modules` directory and fetches the pinned submodules.
 2. The build runs the pinned Forge with one job, [generates the TypeScript ABIs](../scripts/abis.mjs) and compiles the base Noir package.
-3. [The network script](../scripts/network.sh) checks process ownership, starts or reuses the network, waits for readiness and runs `src/deploy.ts`.
-4. The runner compiles `custom-router`, `discovery-router` and `ethereum-proxy`, then enables EEZ through `src/custom-cli.ts up`.
+3. [The network script](../scripts/network.sh) checks process ownership, starts or reuses the network, waits for readiness and runs `src/deploy.ts` on each node.
+4. The runner compiles `custom-router`, `discovery-router` and `ethereum-proxy`, then uses [the node runner](../src/run-nodes.ts) to execute `src/custom-cli.ts up` for each node.
 5. The runner compiles `examples/custom/noir` and runs [the price-book deployer](../examples/custom/deploy.ts). The deployer prints the pair as JSON.
 
-For `./eez test e2e call-tree routes`, setup runs once for each shared prerequisite. The first failed process stops the run. Separate invocations can repeat the build. The [Make adapter](../scripts/make.mjs) runs the requested goals in order in a single CLI process so they also share prerequisites.
+For `./eez test e2e call-tree routes`, setup runs once for each shared prerequisite. The first failed process stops the run. Separate invocations can repeat the build. When all Make goals map to CLI commands, the [Make adapter](../scripts/make.mjs) runs them in order in a single process. When a command includes a specialized target such as `make multi-up`, Make orders the prerequisites and passes settings such as `EEZ_ROLLUPS` to the CLI.
 
 ## State and locking
 

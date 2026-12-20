@@ -15,6 +15,7 @@ import {LocalBatchBuilder, LocalRoutes} from "./LocalBatchBuilder.sol";
 interface IAztecRollup {
     function archiveAt(uint256 checkpoint) external view returns (bytes32);
     function getPendingCheckpointNumber() external view returns (uint256);
+    function getProvenCheckpointNumber() external view returns (uint256);
 }
 
 interface ICounter {
@@ -57,6 +58,12 @@ contract LocalCaller {
 }
 
 contract LocalComposer is LocalRoutes {
+    error InvalidRegistration();
+    error InvalidRoute();
+    error Unauthorized();
+    error InvalidCheckpoint();
+    error IncompleteExecution();
+
     LocalBatchBuilder public immutable builder;
     address private bundlePoster;
     event BatchSettled(bytes32 indexed id, bytes32 indexed aztecTx, uint256 checkpoint, bytes32 archive, bytes[] results);
@@ -127,15 +134,15 @@ contract LocalComposer is LocalRoutes {
     }
 
     function registerPair(bytes32 noirApp, address evmApp) external returns (address proxy) {
-        require(msg.sender == registrar && noirApp != bytes32(0) && evmApp.code.length != 0, "invalid registration");
+        require(msg.sender == registrar && noirApp != bytes32(0) && evmApp.code.length != 0, InvalidRegistration());
         registered[noirApp][evmApp] = true;
         return registerProxy(noirApp);
     }
 
     function registerProxy(bytes32 noirApp) public returns (address proxy) {
-        require(noirApp != 0, "empty Aztec address");
+        require(noirApp != 0, InvalidRegistration());
         proxy = registry.getOrCreateCrossChainProxy(virtualAddress(noirApp), rid);
-        require(noirForProxy[proxy] == 0 || noirForProxy[proxy] == noirApp, "proxy collision");
+        require(noirForProxy[proxy] == 0 || noirForProxy[proxy] == noirApp, InvalidRegistration());
         noirForProxy[proxy] = noirApp;
     }
 
@@ -151,6 +158,7 @@ contract LocalComposer is LocalRoutes {
             abi.encodeCall(ICounter.increment, ()),
             abi.encode(op.result),
             false,
+            0,
             abi.encode(block.chainid, address(this), op)
         );
     }
@@ -161,7 +169,7 @@ contract LocalComposer is LocalRoutes {
         returns (ProofSystemBatchPerVerificationEntries memory)
     {
         validateRoute(route);
-        require(op.result == 0 && !op.failAfterReturn && op.archive != op.previousEEZRoot, "invalid custom operation");
+        require(op.result == 0 && !op.failAfterReturn && op.archive != op.previousEEZRoot, InvalidRoute());
         return builder.buildBatch(
             op,
             virtualAddress(route.noirApp),
@@ -169,13 +177,14 @@ contract LocalComposer is LocalRoutes {
             route.data,
             route.result,
             isStatic,
+            route.gas.ethereum,
             abi.encode(block.chainid, address(this), op, route)
         );
     }
 
     function validateRoute(Route calldata route) internal view {
-        require(registered[route.noirApp][route.evmApp], "pair not registered");
-        require(route.data.length >= 4 && route.data.length <= 260 && route.result.length <= 256, "invalid EEZ payload");
+        require(registered[route.noirApp][route.evmApp], InvalidRegistration());
+        require(route.data.length >= 4 && route.data.length <= 4 + MAX_PAYLOAD && route.result.length <= MAX_PAYLOAD, InvalidRoute());
     }
 
     function proofDigest(Operation calldata op) external view returns (bytes32) {
@@ -205,7 +214,7 @@ contract LocalComposer is LocalRoutes {
     function settle(Operation calldata op, bytes calldata proof, bytes calldata userSignature) external {
         verifyCheckpoint(op);
         if (op.fromEthereum) {
-            require(ECDSA.recover(intentHash(op.id, op.failAfterReturn), userSignature) == user, "invalid intent");
+            require(ECDSA.recover(intentHash(op.id, op.failAfterReturn), userSignature) == user, Unauthorized());
         }
         failCaller = op.failAfterReturn;
         post(op, batchFor(op), proof);
@@ -217,7 +226,7 @@ contract LocalComposer is LocalRoutes {
     {
         verifyCheckpoint(op);
         if (op.fromEthereum) {
-            require(ECDSA.recover(customIntentHash(op.id, true, route), signature) == user, "invalid intent");
+            require(ECDSA.recover(customIntentHash(op.id, true, route), signature) == user, Unauthorized());
             callbackTarget = route.evmApp;
             callbackData = route.callback;
         }
@@ -228,12 +237,12 @@ contract LocalComposer is LocalRoutes {
     // An Aztec-origin read is part of the caller's state transition. EEZ uses
     // STATICCALL on the Ethereum destination and verifies its actual return bytes.
     function staticCallProofDigest(Operation calldata op, Route calldata route) external view returns (bytes32) {
-        require(!op.fromEthereum, "expected Aztec caller");
+        require(!op.fromEthereum, InvalidRoute());
         return digest(customBatch(op, route, true));
     }
 
     function settleStaticCall(Operation calldata op, Route calldata route, bytes calldata proof) external {
-        require(!op.fromEthereum, "expected Aztec caller");
+        require(!op.fromEthereum, InvalidRoute());
         verifyCheckpoint(op);
         post(op, customBatch(op, route, true), proof);
         emit CustomSettled(op.id, op.aztecTx, op.checkpoint, op.archive, route.result);
@@ -257,9 +266,8 @@ contract LocalComposer is LocalRoutes {
     }
 
     function syncNative(uint256 checkpoint, bytes32 previousRoot, bytes32 archive, bytes calldata proof) external {
-        require(nativeRollup.getPendingCheckpointNumber() == checkpoint && checkpoint > 0
-            && nativeRollup.archiveAt(checkpoint) == archive,
-            "checkpoint mismatch");
+        require(checkpoint > 0, InvalidCheckpoint());
+        checkTip(checkpoint, archive);
         ProofSystemBatchPerVerificationEntries memory b = nativeBatch(checkpoint, previousRoot, archive);
         b.proofs[0] = proof;
         registry.postAndVerifyBatch(b);
@@ -305,9 +313,9 @@ contract LocalComposer is LocalRoutes {
         bytes[] memory results = new bytes[](calls.length);
         for (uint256 i; i < calls.length; ++i) results[i] = calls[i].route.result;
         if (b.entries.length == 0) {
-            require(canSendStatic[msg.sender] && !completed[op.id] && op.aztecTx == 0, "unauthorized or duplicate read");
-            require(nativeRollup.getPendingCheckpointNumber() == op.checkpoint && nativeRollup.archiveAt(op.checkpoint) == op.archive
-                && op.previousEEZRoot == op.archive, "stale read");
+            require(canSendStatic[msg.sender] && !completed[op.id] && op.aztecTx == 0, Unauthorized());
+            checkTip(op.checkpoint, op.archive);
+            require(op.previousEEZRoot == op.archive, InvalidCheckpoint());
             completed[op.id] = true;
             b.proofs[0] = proof;
             registry.postAndVerifyBatch(b);
@@ -320,9 +328,9 @@ contract LocalComposer is LocalRoutes {
             return;
         }
         verifyCheckpoint(op);
-        require(op.parentArchive == op.previousEEZRoot && op.archive != op.previousEEZRoot && op.aztecTx != 0, "invalid batch checkpoint");
+        require(op.parentArchive == op.previousEEZRoot && op.archive != op.previousEEZRoot && op.aztecTx != 0, InvalidCheckpoint());
         if (op.fromEthereum) {
-            require(ECDSA.recover(batchIntentHash(op.id, true, calls), signature) == user, "invalid batch intent");
+            require(ECDSA.recover(batchIntentHash(op.id, true, calls), signature) == user, Unauthorized());
             batchCallbacks = abi.encode(calls, roots, address(uint160(uint256(outer))));
         }
         post(op, b, proof);
@@ -334,9 +342,8 @@ contract LocalComposer is LocalRoutes {
     }
 
     function settleStaticRead(StaticRead calldata request, Route calldata route, bytes calldata proof) external {
-        require(canSendStatic[msg.sender] && !completed[request.id], "unauthorized or duplicate read");
-        require(nativeRollup.getPendingCheckpointNumber() == request.checkpoint
-            && nativeRollup.archiveAt(request.checkpoint) == request.archive, "stale read");
+        require(canSendStatic[msg.sender] && !completed[request.id], Unauthorized());
+        checkTip(request.checkpoint, request.archive);
         completed[request.id] = true;
         ProofSystemBatchPerVerificationEntries memory b = staticReadBatch(request, route);
         b.proofs[0] = proof;
@@ -347,14 +354,18 @@ contract LocalComposer is LocalRoutes {
         emit StaticReadSettled(request.id, request.checkpoint, request.archive, route.result);
     }
 
+    // Enforce proof acceptance here even if someone calls the settlement
+    // directly, outside the publisher's mandatory propose + prove multicall.
+    function checkTip(uint256 checkpoint, bytes32 archive) public view {
+        require(nativeRollup.getPendingCheckpointNumber() == checkpoint
+            && nativeRollup.getProvenCheckpointNumber() == checkpoint
+            && nativeRollup.archiveAt(checkpoint) == archive, InvalidCheckpoint());
+    }
+
     function verifyCheckpoint(Operation calldata op) internal view {
-        require(!completed[op.id] && op.checkpoint > 0, "duplicate or invalid checkpoint");
-        require(
-            nativeRollup.getPendingCheckpointNumber() == op.checkpoint
-                && nativeRollup.archiveAt(op.checkpoint) == op.archive
-                && nativeRollup.archiveAt(op.checkpoint - 1) == op.parentArchive,
-            "checkpoint mismatch"
-        );
+        checkTip(op.checkpoint, op.archive);
+        require(!completed[op.id] && op.checkpoint > 0 &&
+            nativeRollup.archiveAt(op.checkpoint - 1) == op.parentArchive, InvalidCheckpoint());
     }
 
     function post(Operation calldata op, ProofSystemBatchPerVerificationEntries memory b, bytes calldata proof)
@@ -365,11 +376,11 @@ contract LocalComposer is LocalRoutes {
         inCallback = op.fromEthereum;
         registry.postAndVerifyBatch(b);
         (, bytes32 consumedRoot,) = registry.rollups(rid);
-        require(!inCallback && consumedRoot == op.archive, "EEZ entry not consumed");
+        require(!inCallback && consumedRoot == op.archive, IncompleteExecution());
     }
 
     function executeMetaCrossChainTransactions() external {
-        require(msg.sender == address(registry) && inCallback, "unexpected callback");
+        require(msg.sender == address(registry) && inCallback, Unauthorized());
         inCallback = false;
         if (batchCallbacks.length != 0) {
             (BatchLeg[] memory calls, bytes32[] memory roots, address outer) = abi.decode(batchCallbacks, (BatchLeg[], bytes32[], address));
@@ -381,7 +392,7 @@ contract LocalComposer is LocalRoutes {
                 // A single application callback may drive several consecutive proxy calls.
                 if (i + 1 < calls.length && calls[i + 1].route.callback.length == 0) continue;
                 (, bytes32 root,) = registry.rollups(rid);
-                require(root == roots[i], "unexpected batch progress");
+                require(root == roots[i], IncompleteExecution());
             }
         } else if (callbackTarget == address(0)) {
             caller.incrementAztecAndStore(failCaller);

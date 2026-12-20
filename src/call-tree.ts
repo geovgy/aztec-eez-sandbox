@@ -1,11 +1,18 @@
 import type { Address, Hex } from 'viem';
+import { gasAt, gasSchedule, matchesSchedule, type GasSchedule, type DeliveryGas } from './gas.ts';
+import { MAX_CROSSINGS } from './limits.ts';
 import { callFields, pack } from './custom-codec.ts';
 
 // Row IDs are one-based preorder offsets. Zero represents the user's local
 // transaction, not a call across chains.
-export const MAX_CROSSINGS = 16;
+export { MAX_CROSSINGS };
 export type CallIdentity = {
+  // The non-Ethereum endpoint on the L1 projection of a joint tree.
+  rollupId?: number;
   fromEthereum: boolean;
+  gas?: DeliveryGas;
+  // Remaining DA (high uint32) and L2 (low uint32) at SourceRouter.resolve.
+  callGas?: Hex;
   noirApp: Hex;
   evmApp: Address;
   data: Hex;
@@ -48,7 +55,7 @@ export function staticReplyWindows(plan: readonly UnquotedCall[]) {
       if (prior.parent === call.parent && !prior.isStatic && prior.success &&
           (prior.rollback & call.rollback) === prior.rollback) afterWrite = prior.replayOf ?? j + 1;
     }
-    const key = [call.parent, afterWrite, call.noirApp, call.evmApp, call.data].join('/').toLowerCase();
+    const key = [call.parent, afterWrite, call.noirApp, call.evmApp, call.data, call.callGas ?? '0x0'].join('/').toLowerCase();
     const candidates = groups.get(key) ?? [];
     if (call.replayOf === undefined) candidates.push(i + 1);
     groups.set(key, candidates);
@@ -91,15 +98,40 @@ export function discardsAztecLogs(plan: readonly UnquotedCall[], index: number) 
   return false;
 }
 
-export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: Inspect) {
+// Only keep rollback spans that exited before an unanswered crossing.
+// Replaying with the final reply reveals the true enclosing frame outcome.
+export function applyRollbacks(calls: { parent: number; rollback: number }[], focus: number, probe: Probe) {
+  const siblings = children(calls, focus);
+  const next = probe.rollbacks?.[siblings.length] ?? 0;
+  if (probe.rollbacks) {
+    const open = 'missing' in probe ? next : 0;
+    siblings.forEach(({ call }, i) => { call.rollback = (probe.rollbacks?.[i] ?? 0) & ~open; });
+  }
+  return next;
+}
+
+// A retry repeats an already discovered subtree. Its source must have
+// restored the earlier lookup position, or selected a static candidate.
+export function retryRows<T extends { parent: number; rollback: number; isStatic: boolean } & Partial<CallOutcome>>(
+  calls: readonly T[], focus: number, retry: number, rollback: number,
+) {
+  const source = calls[retry - 1];
+  if (!source || source.parent !== focus || source.result === undefined ||
+      (!source.isStatic && source.success !== false && (source.rollback & ~rollback) === 0)) {
+    throw Error('Invalid EEZ retry after source rollback');
+  }
+  const replay = calls.slice(retry - 1, subtreeEnd(calls, retry));
+  if (calls.length + replay.length > MAX_CROSSINGS) throw Error('EEZ retry exceeds the crossing limit');
+  return replay;
+}
+
+export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: Inspect, budget?: Partial<GasSchedule>) {
+  const schedule = gasSchedule(budget);
   const calls: UnquotedCall[] = [];
   async function visit(focus: number, onEthereum: boolean): Promise<void> {
     for (;;) {
       const probe = await (onEthereum ? evm : aztec)(calls, focus);
-      const siblings = children(calls, focus);
-      if (probe.rollbacks) {
-        siblings.forEach(({ call }, i) => { call.rollback = probe.rollbacks?.[i] ?? 0; });
-      }
+      const rollback = applyRollbacks(calls, focus, probe);
       if ('done' in probe) {
         if (focus !== 0) throw Error('Discovery did not complete the selected crossing');
         return;
@@ -112,16 +144,9 @@ export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: I
         return;
       }
       if ('retry' in probe) {
-        const source = calls[probe.retry - 1];
-        const end = subtreeEnd(calls, probe.retry);
+        const replay = retryRows(calls, focus, probe.retry, rollback);
+        if (replay[0].fromEthereum !== onEthereum) throw Error('Invalid EEZ retry direction');
         const offset = calls.length + 1 - probe.retry;
-        const rollback = probe.rollbacks?.[siblings.length] ?? 0;
-        if (!source || source.fromEthereum !== onEthereum || source.parent !== focus || source.result === undefined ||
-            (!source.isStatic && source.success !== false && (source.rollback & ~rollback) === 0)) {
-          throw Error('Invalid EEZ retry after source rollback');
-        }
-        const replay = calls.slice(probe.retry - 1, end);
-        if (calls.length + replay.length > MAX_CROSSINGS) throw Error('EEZ retry exceeds the crossing limit');
         calls.push(...replay.map((call, i) => {
           let replayOf: number | undefined = call.replayOf ?? probe.retry + i;
           // An Ethereum retry only reuses the fork quote. Each delivery to
@@ -137,11 +162,14 @@ export async function discoverTree(fromEthereum: boolean, evm: Inspect, aztec: I
         throw Error('Invalid direction or mutable call under a static EEZ frame');
       }
       callFields(probe.missing.data);
-      calls.push({ ...probe.missing, parent: focus, rollback: probe.rollbacks?.[siblings.length] ?? 0 });
+      calls.push({ ...probe.missing, gas: gasAt(schedule, calls, focus), parent: focus, rollback: 0 });
       await visit(calls.length, !onEthereum);
     }
   }
   await visit(0, fromEthereum);
   if (!calls.length) throw Error('The application made no EEZ proxy calls. Use the local chain RPC for this transaction');
+  if (!matchesSchedule(schedule, calls)) {
+    throw Error('Gas schedule has unused overrides or changes a reused EEZ reply');
+  }
   return calls as TreeCall[];
 }

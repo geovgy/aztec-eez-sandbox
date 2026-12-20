@@ -1,12 +1,35 @@
 name: Local composer
 
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      native_timing:
+        description: Native test (replaces the usual suites for this manual run)
+        type: choice
+        default: 'off'
+        options: ['off', 'strict', 'measure', 'single', 'joint']
+      prover_host:
+        description: Linux runner for the native trial
+        type: choice
+        default: ubuntu-24.04
+        options: [ubuntu-24.04, ubuntu-24.04-arm]
+      legacy_msm:
+        description: Use the legacy bb MSM implementation for small hosts
+        type: boolean
+        default: true
+      broker_agents:
+        description: Agents per rollup for a dedicated broker, or off for the in-process prover
+        type: choice
+        default: 'off'
+        options: ['off', '1', '2', '3']
 
 permissions:
   contents: read
 
 jobs:
   demo:
+    if: github.event_name == 'push' || inputs.native_timing == 'off'
     strategy:
       fail-fast: false
       matrix:
@@ -57,8 +80,15 @@ jobs:
             jq -e '.status == "settled" and (.results | length == 1)'
           swap_id=$(jq -er .id "$active/swap-request.json")
           swap_app=$(jq -er .to "$active/swap-request.json")
-          ./eez compose --chain aztec --id "$swap_id" "$swap_app" 'swap(u128,u128)' 30 48 |
+          swap_deployment="$active/swap-deployment-$swap_id.json"
+          ./eez compose --chain aztec --id "$swap_id" "$swap_app" 'swap(Field,Field,u128,u128)' \
+            "$(jq -er .ercA "$swap_deployment")" "$(jq -er .ercB "$swap_deployment")" 30 48 |
             jq -e --arg id "$swap_id" '.id == $id and .status == "settled"'
+          bob_req="$active/swap-request-bob.json"
+          ./eez compose --chain aztec --sender "$(jq -er .sender "$bob_req")" --id "$(jq -er .id "$bob_req")" \
+            "$swap_app" 'swap(Field,Field,u128,u128)' \
+            "$(jq -er .ercB "$swap_deployment")" "$(jq -er .ercC "$swap_deployment")" 4 8 |
+            jq -e --arg id "$(jq -er .id "$bob_req")" '.id == $id and .status == "settled"'
           ./eez recover "$swap_id" | jq -e --arg id "$swap_id" '.id == $id and .status == "settled"'
           ./eez register --file "$active/example-pair.json"
           for request in to-aztec to-ethereum read-aztec read-ethereum batch-to-aztec batch-to-ethereum; do
@@ -88,3 +118,72 @@ jobs:
         run: |
           ./eez test reference
           git diff --exit-code --ignore-submodules=none
+
+  parity:
+    if: github.event_name == 'push' || inputs.native_timing == 'off'
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [test-parity, test-multi, test-multi-many, test-multi-sim, 'test-batch test-proof test-circuits test-prover-broker']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Run isolated EEZ integration checks
+        run: make ${{ matrix.checks }}
+      - name: Check the reference and tracked files
+        run: git diff --exit-code --ignore-submodules=none
+
+  native-timing:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_timing != 'off'
+    runs-on: ${{ inputs.prover_host == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (inputs.native_timing == 'single' || inputs.native_timing == 'joint') && 340 || 55 }}
+    env:
+      NATIVE_SUITE: ${{ inputs.native_timing }}
+      EEZ_PROOF_WINDOW_MS: ${{ inputs.native_timing == 'strict' && '72000' || inputs.native_timing == 'joint' && '2400000' || '1200000' }}
+      LOG_LEVEL: info
+      USE_LEGACY_MSM: ${{ inputs.legacy_msm }}
+      BROKER_AGENTS: ${{ inputs.broker_agents }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Run a fresh native deployment and application call
+        run: |
+          uname -m
+          nproc
+          free -h
+          if [[ "$USE_LEGACY_MSM" == true ]]; then export BB_MSM_LEGACY=1; fi
+          case "$NATIVE_SUITE" in
+            strict|measure) suite=test-native-timing ;;
+            single) suite=test-native ;;
+            joint) export EEZ_SERIAL_PROVER=1; suite=test-native-joint ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$BROKER_AGENTS" == off ]]; then
+            make "$suite"
+          else
+            EEZ_PROVER_AGENTS="$BROKER_AGENTS" make test-prover-pool SUITE="$suite"
+          fi
+      - name: Check native rejection of simulated worker output
+        run: EEZ_PROOF_MODE=native make test-prover-broker
+      - name: Report the total and inclusion times
+        if: always()
+        shell: bash
+        run: |
+          shopt -s nullglob
+          echo "Checkpoint budget $EEZ_PROOF_WINDOW_MS ms" >> "$GITHUB_STEP_SUMMARY"
+          for log in .state/{native,multi}-*/active/{network,peer/network}.log; do
+            grep -E 'Generated proof for|EEZ rejected unpublished|Error running operation' "$log" | cut -c1-200 || true
+            # A sequencer can drop a transaction before the first proving
+            # job. The wallet receipt omits the per-transaction reason.
+            grep -Ei 'Dropping [0-9]+ failed txs|Mempool-driven build failed|Automine (propose|checkpoint)|(WARN|ERROR).*(sequencer|p2p|tx.pool|tx.validator|public.processor)|invalid tx|rejecting tx|evicting tx' "$log" \
+              | tail -60 | cut -c1-480 || true
+          done
+          for file in .state/{native,multi}-*/active/{publication,rejected}-*.json .state/multi-*/active/peer/rejected-*.json; do
+            jq -c '{block,preparationMs,inclusionMs,totalMs,withinSlot,reason}' "$file" | tee -a "$GITHUB_STEP_SUMMARY"
+          done

@@ -1,5 +1,5 @@
-// One CLI process per Make invocation keeps shared prerequisites and locks in
-// the same order as the user's goals. Values from Make remain separate arguments.
+// Run CLI goals in order and share setup within this process. Values from Make
+// remain separate arguments.
 import { run } from '../eez';
 
 const { APP, REQUEST, SENDER } = process.env;

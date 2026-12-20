@@ -50,6 +50,8 @@ Without --chain, a 20-byte address or a name starts on Ethereum and a 32-byte ad
 For a multicall, pass the outer contract's multicall method and arguments once.
 A request file accepts origin, to, data and optional chain and id for one call.
 For a batch, use origin, calls (each with chain, to and data), and optional id.
+Set optional gas in a request file for per-delivery limits, e.g.
+  "gas": {"ethereum": 250000, "aztecL2": 2000000, "aztecDa": 100000}
 Choose a sandbox wallet with --sender or a top-level sender field in the file.
 Sender selection never changes the sequencer's L1 publisher.
 
