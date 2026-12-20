@@ -33,7 +33,7 @@ Deploy the example and submit a Solidity purchase. The application calls its reg
 
 The receipt contains `"status": "settled"` and the ABI-encoded price of 21 in `results`. Leave the network running to try the data-dependent purchase below. Run `./eez down` when finished. The next start creates a fresh deployment.
 
-If setup stops while the nodes are running, keep the active state directory and repeat the original `./eez up` or `make multi-up` command with the same `EEZ_RUN_DIR`. Setup checks outstanding Aztec transactions, reuses signed Ethereum transactions and rebuilds the routing files. On a matching installation that predates the deployment journal, it can recover the original contract addresses from the first Aztec checkpoint and the subsequent Anvil transactions. `make test-multi` interrupts registration and joint deployment, then checks that the same contracts handle new requests.
+If setup stops while the nodes are running, keep the active state directory and repeat the original `./eez up` or `./eez multi-up` command with the same `EEZ_RUN_DIR`. Setup checks outstanding Aztec transactions, reuses signed Ethereum transactions and rebuilds the routing files. On a matching installation that predates the deployment journal, it can recover the original contract addresses from the first Aztec checkpoint and the subsequent Anvil transactions. `./eez test multi` interrupts registration and joint deployment, then checks that the same contracts handle new requests.
 
 ## Available commands
 
@@ -41,13 +41,13 @@ Run `./eez` or `./eez --help` for the command summary. Help works before the fir
 
 User-supplied file paths and `--app` paths are relative to the directory where you invoke the CLI. The default starter and `.state` directory live in this checkout. Set `EEZ_RUN_DIR` to use a separate network directory. Use `EEZ_STATE` to point a recovery command at a specific directory of saved metadata.
 
-The [original Make targets](docs/cli-proposal.md#command-mapping) still invoke the CLI. Run `make help` for the additional multi-rollup, parity and proving commands.
+Every [Make target](docs/cli-proposal.md#command-mapping) has a CLI equivalent. Existing scripts can keep using Make.
 
 | Command | What it does |
 |---|---|
 | `./eez bootstrap` | Install or reuse the toolchain and fetch the pinned dependencies. |
 | `./eez build` | Bootstrap, compile the sandbox contracts, and generate the TypeScript ABIs. |
-| `./eez network up` | Start or reuse Aztec and Anvil and deploy the counter contracts. |
+| `./eez network up [--rollups N]` | Start or reuse Aztec and Anvil and deploy the counter contracts. |
 | `./eez down` | Stop the local network. |
 | `./eez demo counter` | Increment a counter on each chain. |
 | `./eez build pricebook` | Start or reuse EEZ and compile the price books without deploying them. |
@@ -56,7 +56,7 @@ The [original Make targets](docs/cli-proposal.md#command-mapping) still invoke t
 | `./eez compose --chain CHAIN TARGET 'fn(types)' [ARGS...]` | Start on `ethereum` or `aztec` and discover the application's proxy calls. |
 | `./eez demo pricebook` | Run purchases on both chains, including a purchase whose quantity depends on a remote read. |
 | `./eez demo swap` | Swap tokens on Anvil and shield the proceeds on Aztec. |
-| `./eez up` | Start or reuse the network and deploy the Noir router on each Aztec node. |
+| `./eez up [--rollups N]` | Start or reuse the network and deploy the Noir router on each Aztec node. |
 | `./eez deploy` | Start or reuse the sandbox, deploy the starter on both chains, register the pair, and write two requests. Pass `--app examples/my-app` to use your copy. |
 | `./eez register --file pair.json` | Register an explicit Noir/Solidity pair from JSON. |
 | `./eez compose --file request.json` | Submit a saved outer call or ordered batch using native addresses. |
@@ -67,24 +67,24 @@ The [original Make targets](docs/cli-proposal.md#command-mapping) still invoke t
 | `./eez test e2e` | Test settlement, rollback, replay, and recovery. Expected reverts print `PASS`. |
 | `./eez test call-tree` | Test nested public calls in both directions, including read-only trees and rollback. |
 | `./eez test routes` | Check discovery and explicit routes, including rollback and receipt recovery. Generate the compatibility fixtures. |
-| `make test-parity` | Compare rollback traces with the pinned EEZ fixtures. Check gas shortages, high-gas calls and encoding limits. |
-| `make multi-up` | Deploy independent Aztec nodes on one Anvil with a shared EEZ registry. The default is two nodes. |
-| `make test-multi` | Test Ethereum and Aztec origins, direct and nested joint settlement and failure recovery on a fresh two-node network. |
-| `make test-multi-many` | Settle three-rollup chains and two-rollup subsets. Verify failed publication, proof selection and crash recovery. |
-| `make test-multi-sim` | Run the two-node suite with simulated circuits and expire a request while the second prover is running. |
-| `make test-batch` | Exercise verifier subsets, lifecycle, L2 tables and builder interruption on Anvil. |
-| `make test-proof` | Verify a pinned Aztec v6 epoch proof and an ECDSA proof in one EEZ batch. |
-| `make test-circuits` | Evaluate the rollup circuits on fresh checkpoints with simulated proofs and test deadline rejection. |
-| `make test-prover-broker` | Check broker cancellation, stale output rejection and a fresh settlement through separate v6 proving agents. |
-| `make test-prover-pool SUITE=test-multi-sim` | Run the joint test through two dedicated brokers. [Native suites](docs/proof-backed-settlement.md#dedicated-prover-workers) can use the same harness. |
-| `make prover-broker` | Serve the [dedicated native prover](docs/proof-backed-settlement.md#dedicated-prover-workers) on loopback. |
-| `make test-native-workers` | Cancel an active native proof, check that the worker exits, then generate and verify a fresh inbox proof. |
-| `make test-native-timing` | Measure two fresh checkpoints on a prover host, including one Ethereum → Aztec settlement. Report proving, inclusion and total time separately. |
-| `make test-native` | Generate fresh native proofs and verify them in the same transaction as EEZ settlement. See [requirements and timing](docs/proof-backed-settlement.md). |
-| `make test-native-joint` | Generate both rollups’ proofs for one Aztec → Ethereum → Aztec call, reject a corrupted proof on a fork and recover the original signed block after interruptions. [Measured timing](docs/proof-backed-settlement.md#measured-native-publication) |
+| `./eez test parity` | Compare rollback traces with the pinned EEZ fixtures. Check gas shortages, high-gas calls and encoding limits. |
+| `./eez multi-up` | Deploy independent Aztec nodes on one Anvil with a shared EEZ registry. The default is two nodes. |
+| `./eez test multi` | Test Ethereum and Aztec origins, direct and nested joint settlement and failure recovery on a fresh two-node network. |
+| `./eez test multi-many` | Settle three-rollup chains and two-rollup subsets. Verify failed publication, proof selection and crash recovery. |
+| `./eez test multi-sim` | Run the two-node suite with simulated circuits and expire a request while the second prover is running. |
+| `./eez test batch` | Exercise verifier subsets, lifecycle, L2 tables and builder interruption on Anvil. |
+| `./eez test proof` | Verify a pinned Aztec v6 epoch proof and an ECDSA proof in one EEZ batch. |
+| `./eez test circuits` | Evaluate the rollup circuits on fresh checkpoints with simulated proofs and test deadline rejection. |
+| `./eez test prover-broker` | Check broker cancellation, stale output rejection and a fresh settlement through separate v6 proving agents. |
+| `./eez test prover-pool --suite multi-sim` | Run the joint test through two dedicated brokers. [Native suites](docs/proof-backed-settlement.md#dedicated-prover-workers) can use the same harness. |
+| `./eez prover-broker` | Serve the [dedicated native prover](docs/proof-backed-settlement.md#dedicated-prover-workers) on loopback. |
+| `./eez test native-workers` | Cancel an active native proof, check that the worker exits, then generate and verify a fresh inbox proof. |
+| `./eez test native-timing` | Measure two fresh checkpoints on a prover host, including one Ethereum → Aztec settlement. Report proving, inclusion and total time separately. |
+| `./eez test native` | Generate fresh native proofs and verify them in the same transaction as EEZ settlement. See [requirements and timing](docs/proof-backed-settlement.md). |
+| `./eez test native-joint` | Generate both rollups’ proofs for one Aztec → Ethereum → Aztec call, reject a corrupted proof on a fork and recover the original signed block after interruptions. [Measured timing](docs/proof-backed-settlement.md#measured-native-publication) |
 | `./eez test reference` | Run the pinned EEZ accounting and call-pattern tests plus 15 EVM-only scenarios. [Compare with the sandbox tests](docs/eez-parity-plan.md#conformance-baseline). |
 
-Run suites in order with `./eez test e2e call-tree routes` to share the build and network setup. The first failing step stops the run. To test the CLI without installing Aztec, run `node --test tests/cli.test.mjs`.
+Run suites in order with `./eez test e2e call-tree routes` to share the build and network setup. Suites that create their own networks, such as `./eez test parity multi`, use separate directories under `.state` and shut down each network after its suite. The first failing step stops the run. To test the CLI without installing Aztec, run `node --test tests/cli.test.mjs`.
 
 The bundled deployers and call commands write JSON to stdout. Setup and compiler output goes to stderr. A reverted submission returns a receipt with a nonzero exit status. Command syntax errors exit with status 2.
 
@@ -431,11 +431,11 @@ The pinned Aztec account entrypoint accepts up to five application calls per tra
 ## Multiple Aztec rollups on one L1
 
 ```sh
-make test-multi
-make test-multi-many
+./eez test multi
+./eez test multi-many
 ```
 
-Each test creates a disposable network. For a reusable network, run `EEZ_ROLLUPS=2 ./eez up` in a fresh `EEZ_RUN_DIR` for two nodes or `EEZ_ROLLUPS=3 ./eez up` for three. The `make multi-up` shortcut defaults to two nodes. Stop the whole group with `./eez down` before changing its size. Each additional sequencer needs its own funded Anvil account and memory for a node and wallet. The supplied account allocation fits up to 14 nodes. A single joint block is also subject to Anvil’s gas and blob limits.
+Each test creates a disposable network. For a reusable network, run `./eez multi-up` in a fresh `EEZ_RUN_DIR` for two nodes or `./eez up --rollups 3` for three. The `--rollups` option overrides `EEZ_ROLLUPS`. Stop the whole group with `./eez down` before changing its size. Each additional sequencer needs its own funded Anvil account and memory for a node and wallet. The supplied account allocation fits up to 14 nodes. A single joint block is also subject to Anvil’s gas and blob limits.
 
 The registry assigns each rollup an ID. `active/rollups.json` lists the native rollup contracts, endpoints and per-rollup state paths. Each node has its own genesis archive, wallet store, registrations, proxies, signed outbox and sequencer. Ethereum has route ID 0.
 

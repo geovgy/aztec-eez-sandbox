@@ -18,11 +18,11 @@ The original priorities are listed below. The [P0 conformance baseline](#conform
 
 | Area | Runnable checks and scope |
 |---|---|
-| Shared conformance | `./eez test reference` runs the pinned EVM reference. `make test-parity` compares four equivalent rollback and revert fixtures with mined Ethereum/Aztec requests. |
-| P1 | `make test-parity` and `./eez test routes` exercise delivery limits in both VMs, the static candidate scan, gas-sensitive outcomes and the high-gas workload. [Gas settings](../README.md#delivery-gas) |
+| Shared conformance | `./eez test reference` runs the pinned EVM reference. `./eez test parity` compares four equivalent rollback and revert fixtures with mined Ethereum/Aztec requests. |
+| P1 | `./eez test parity` and `./eez test routes` exercise delivery limits in both VMs, the static candidate scan, gas-sensitive outcomes and the high-gas workload. [Gas settings](../README.md#delivery-gas) |
 | P2 | `./eez demo swap` checks runtime asset registration, swaps in both directions on overlapping pairs, token supplies, backing, per-owner authorization, caught rollback, replay, recipient validation, third-party redemption and surplus collateral. [Token flows](../README.md#swap-private-aztec-tokens-on-anvil) |
-| P3 | `make test-multi test-multi-many test-batch` runs groups of two and three Aztec nodes, checks both origins, participant subsets, caught failures and retries, recovers the signed joint block after builder crashes and exercises the general EEZ and EEZL2 lifecycle on Anvil. [Joint calls](../README.md#multiple-aztec-rollups-on-one-l1) · [Batch API](../src/batch.ts) |
-| P4 | `make test-batch test-proof test-circuits test-prover-broker test-multi-sim` checks independent proof subsets, a real pinned Honk proof, simulated live checkpoints, stale broker responses and expiry during joint proving. `make test-native-timing` measures one native EEZ call. `make test-native` and `make test-native-joint` exercise the longer native suites. [Verification domains, timing and trust assumptions](proof-backed-settlement.md) |
+| P3 | `./eez test multi multi-many batch` runs groups of two and three Aztec nodes, checks both origins, participant subsets, caught failures and retries, recovers the signed joint block after builder crashes and exercises the general EEZ and EEZL2 lifecycle on Anvil. [Joint calls](../README.md#multiple-aztec-rollups-on-one-l1) · [Batch API](../src/batch.ts) |
+| P4 | `./eez test batch proof circuits prover-broker multi-sim` checks independent proof subsets, a real pinned Honk proof, simulated live checkpoints, stale broker responses and expiry during joint proving. `./eez test native-timing` measures one native EEZ call. `./eez test native` and `./eez test native-joint` exercise the longer native suites. [Verification domains, timing and trust assumptions](proof-backed-settlement.md) |
 
 ## Conformance baseline
 
@@ -108,7 +108,7 @@ F17–F19 track three follow-ups from [PR #8](https://github.com/geovgy/aztec-ee
 
 No tested host met the 72-second deadline for both a fresh native deployment and an application call. With an extended window, the [fastest measured pair](proof-backed-settlement.md#measured-native-publication) took 210.370 seconds for deployment and 167.893 seconds for an Ethereum → Aztec call. The [strict run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50410557371) expired during deployment. Both the pending and proven checkpoint numbers stayed at zero.
 
-**Follow-up.** Run `make test-native-timing` on the intended prover hardware with `EEZ_PROOF_WINDOW_MS` unset. Confirm that both fresh checkpoints pass native verification and settle with `withinSlot` set to `true`. The deadline includes queueing, proving, inclusion and final checks.
+**Follow-up.** Run `./eez test native-timing` on the intended prover hardware with `EEZ_PROOF_WINDOW_MS` unset. Confirm that both fresh checkpoints pass native verification and settle with `withinSlot` set to `true`. The deadline includes queueing, proving, inclusion and final checks.
 
 ### F18. Cross-VM execution still relies on local attesters
 
@@ -120,7 +120,7 @@ The [native proof](proof-backed-settlement.md#verification-domains) authenticate
 
 Conformance tests target `f1535a3`. The upstream revision examined during review, `353a45e`, was [19 commits ahead of that pin](https://github.com/eez-association/eez-core-protocol/compare/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581...353a45e98e82cc1d18183a6c1be0fe3346037d6a). It changed the batch interfaces and how EEZ retries matching calls.
 
-**Follow-up.** Compare batch encoding, rolling hashes and retry behavior against the proposed upgrade. Update the adapters, submodule and [Foundry lock](../foundry.lock) together. Rerun `make eez-reference test-parity test-batch test-multi` and document any differences from the [conformance baseline](#conformance-baseline).
+**Follow-up.** Compare batch encoding, rolling hashes and retry behavior against the proposed upgrade. Update the adapters, submodule and [Foundry lock](../foundry.lock) together. Rerun `./eez test reference parity batch multi` and document any differences from the [conformance baseline](#conformance-baseline).
 
 ## Optional ETH adapter for payable Ethereum calls
 

@@ -2,7 +2,7 @@
 // remain separate arguments.
 import { run } from '../eez';
 
-const { APP, REQUEST, SENDER } = process.env;
+const { APP, REQUEST, SENDER, SUITE } = process.env;
 const commands = {
   bootstrap: ['bootstrap'],
   build: ['build'],
@@ -18,13 +18,16 @@ const commands = {
   'counter-demo': ['demo', 'counter'],
   'pricebook-demo': ['demo', 'pricebook'],
   'swap-demo': ['demo', 'swap'],
-  'test-e2e': ['test', 'e2e'],
-  'test-call-tree': ['test', 'call-tree'],
-  'test-routes': ['test', 'routes'],
+  'multi-up': ['multi-up'],
+  'prover-broker': ['prover-broker'],
+  'test-prover-pool': ['test', 'prover-pool', ...(SUITE ? ['--suite', SUITE.replace(/^test-/, '')] : [])],
   'eez-reference': ['test', 'reference'],
 };
 
 for (const goal of new Set(process.argv.slice(2))) {
-  run(commands[goal]);
+  // Test targets are named test-<suite> on the Make side.
+  const command = commands[goal] ?? (goal.startsWith('test-') && ['test', goal.slice(5)]);
+  if (!command) throw Error('Unknown Make target ' + goal);
+  await run(command);
   if (process.exitCode) break;
 }

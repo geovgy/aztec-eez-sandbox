@@ -1,6 +1,6 @@
 # One CLI for the Aztec EEZ sandbox
 
-[`./eez`](../eez) runs the sandbox workflow from a local checkout. The [Makefile](../Makefile) keeps the original target names as compatibility wrappers. Run `make help` for the additional multi-rollup, parity and proving workflows. Use `./eez --help` to see the full command list, even on a fresh clone.
+[`./eez`](../eez) runs the sandbox workflow from a local checkout. The [Makefile](../Makefile) keeps all target names as compatibility wrappers, including the multi-rollup, parity and proving workflows. Use `./eez --help` to see the full command list, even on a fresh clone.
 
 ## Running a price-book purchase
 
@@ -38,6 +38,15 @@ The starter uses explicit routes. Use `compose --file` for outer calls and order
 | `make eez-register REQUEST=pair.json` | `./eez register --file pair.json` | Register a pair from JSON. Pass one address for proxy registration or three positional values for named registration. |
 | `make counter-demo`, `make pricebook-demo`, `make swap-demo` | `./eez demo counter`, `./eez demo pricebook`, `./eez demo swap` | Compile the selected example and run its driver. |
 | `make test-e2e`, `make test-call-tree`, `make test-routes` | `./eez test e2e`, `./eez test call-tree`, `./eez test routes` | Require the base network, EEZ plus call-tree compilation, or the price-book build respectively. |
+| `make multi-up [EEZ_ROLLUPS=3]` | `./eez multi-up` or `./eez up --rollups 3` | Start two nodes by default. The explicit count overrides `EEZ_ROLLUPS`. |
+| `make test-parity` | `./eez test parity` | Run gas and payload checks, then compare rollback traces on a high-gas network. |
+| `make test-multi`, `make test-multi-many`, `make test-multi-sim` | `./eez test multi`, `./eez test multi-many`, `./eez test multi-sim` | Test two nodes, three or more nodes, or two simulated provers. |
+| `make test-batch`, `make test-proof`, `make test-circuits` | `./eez test batch`, `./eez test proof`, `./eez test circuits` | Exercise the batch lifecycle, pinned proof and live circuit simulation. |
+| `make test-native-workers`, `make test-native-timing` | `./eez test native-workers`, `./eez test native-timing` | Test native worker restart and measure checkpoint publication. |
+| `make test-native`, `make test-native-joint` | `./eez test native`, `./eez test native-joint` | Prove fresh single-rollup or joint settlements on a [native prover host](proof-backed-settlement.md). |
+| `make prover-broker` | `./eez prover-broker` | Serve the loopback prover. Set `EEZ_PROOF_MODE=simulate` for simulation. |
+| `make test-prover-broker` | `./eez test prover-broker` | Check cancellation, stale output rejection and settlement. |
+| `make test-prover-pool SUITE=test-multi-sim` | `./eez test prover-pool --suite multi-sim` | Run with one fresh broker per rollup. Other choices are `native-timing` (default), `native` and `native-joint`. |
 | `make eez-reference` | `./eez test reference` | Bootstrap and run the pinned baseline under its separate lock without starting the network. |
 | `node src/recover.ts ID` | `./eez recover ID` | Look up a mined receipt. |
 
@@ -55,12 +64,13 @@ For example, `./eez deploy pricebook` runs these steps in order.
 4. The runner compiles `custom-router`, `discovery-router` and `ethereum-proxy`, then uses [the node runner](../src/run-nodes.ts) to execute `src/custom-cli.ts up` for each node.
 5. The runner compiles `examples/custom/noir` and runs [the price-book deployer](../examples/custom/deploy.ts). The deployer prints the pair as JSON.
 
-For `./eez test e2e call-tree routes`, setup runs once for each shared prerequisite. The first failed process stops the run. Separate invocations can repeat the build. When all Make goals map to CLI commands, the [Make adapter](../scripts/make.mjs) runs them in order in a single process. When a command includes a specialized target such as `make multi-up`, Make orders the prerequisites and passes settings such as `EEZ_ROLLUPS` to the CLI.
+For `./eez test e2e call-tree routes`, setup runs once for each shared prerequisite. The first failed process stops the run. Separate invocations can repeat the build. The [Make adapter](../scripts/make.mjs) runs all requested goals in order in one CLI process, including under `make -j`. The [test runner](../src/cli-suites.ts) shares build artifacts across suites and keeps per-network setup and settings separate.
 
 ## State and locking
 
 - The default state directory is `.state/active`. Set `EEZ_RUN_DIR` to select a separate network. For a cold retry, `EEZ_STATE` can point at a copy of the metadata. Both `compose` and `recover` support recovery without `custom.json`.
 - The network script owns `lifecycle.lock`. It waits for `operation.lock` during shutdown. The CLI takes `operation.lock` around individual router, deployment, demo, test and call processes. Recovery uses the existing L1 lock, so it can run inside an already locked test.
+- Isolated suites create their own state under `.state` and ignore `EEZ_STATE` and `EEZ_GROUP` from the calling shell. The runner stops disposable networks after success, failure or interruption and keeps their logs for inspection.
 - The upstream reference suite runs under `.state/reference.lock` independently of the sandbox network.
 
 ## Verification

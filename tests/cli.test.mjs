@@ -1,10 +1,16 @@
 // Run with node --test tests/cli.test.mjs, including before the first bootstrap.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+
+const recorded = [
+  'EEZ_RUN_DIR', 'EEZ_STATE', 'EEZ_GROUP', 'EEZ_ROLLUPS', 'EEZ_HIGH_GAS', 'EEZ_PROOF_MODE',
+  'EEZ_SERIAL_PROVER', 'EEZ_PROOF_WINDOW_MS', 'EEZ_PROVER_BROKERS', 'BB_BINARY_PATH', 'NOIR_EXECUTE_BINARY_PATH',
+];
 
 function fixture(t) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'eez cli ')));
@@ -14,26 +20,31 @@ function fixture(t) {
   const bin = join(home, 'versions/6.0.0/internal-bin');
   const run = join(cwd, 'run directory');
   const trace = join(cwd, 'trace');
-  const env = { ...process.env, AZTEC_HOME: home, EEZ_RUN_DIR: run, TRACE: trace };
-  for (const key of ['EEZ_STATE', 'EEZ_ROLLUPS', 'REQUEST', 'SENDER', 'APP', 'FAIL_STEP']) delete env[key];
+  const env = { ...process.env, AZTEC_HOME: home, TRACE: trace };
+  for (const key of [...recorded, 'REQUEST', 'SENDER', 'APP', 'SUITE', 'FAIL_STEP']) delete env[key];
+  env.EEZ_RUN_DIR = run;
   for (const dir of ['src', 'scripts', 'noir', 'custom-router', 'discovery-router', 'ethereum-proxy',
-    'examples/custom/noir', 'examples/starter/noir', 'tests/call-tree/noir']) {
+    'examples/custom/noir', 'examples/starter/noir', 'tests/call-tree/noir', 'tests/multi/noir', 'tests/parity/noir']) {
     mkdirSync(join(root, dir), { recursive: true });
   }
-  for (const file of ['package.json', 'Makefile', 'eez', 'scripts/make.mjs', 'src/sandbox.ts', 'src/cli-args.ts', 'src/limits.ts']) {
+  for (const file of ['package.json', 'Makefile', 'eez', 'scripts/make.mjs',
+    'src/sandbox.ts', 'src/cli-suites.ts', 'src/cli-args.ts', 'src/limits.ts']) {
     copyFileSync(join(import.meta.dirname, '..', file), join(root, file));
   }
   // Record each command and working directory without loading the SDK.
   mkdirSync(bin, { recursive: true });
   for (const file of [join(root, 'scripts/bootstrap.sh'), join(root, 'scripts/network.sh'),
+    join(root, 'scripts/epoch-fixture.sh'), join(root, 'scripts/test-circuits.sh'),
+    join(root, 'scripts/prover-tools.sh'), join(root, 'tests/multi/deployment.sh'),
     ...['forge', 'aztec', 'node', 'flock'].map(name => join(bin, name))]) {
     writeFileSync(file, `#!/bin/bash
 name=$(basename "$0")
+printf '%s\\t' ${recorded.map(key => '"$' + key + '"').join(' ')} >> "$TRACE"
 printf '%s' "$PWD/$name" >> "$TRACE"
 if (( $# )); then printf '\\t%s' "$@" >> "$TRACE"; fi
 printf '\\n' >> "$TRACE"
 echo "$name"
-if [[ "$FAIL_STEP" == "$name" ]]; then exit 17; fi
+if [[ -n "$FAIL_STEP" && ( "$FAIL_STEP" == "$name" || " $* " == *" $FAIL_STEP "* ) ]]; then exit 17; fi
 `, { mode: 0o755 });
   }
   function execute(command, args, status, options = {}) {
@@ -44,10 +55,17 @@ if [[ "$FAIL_STEP" == "$name" ]]; then exit 17; fi
   }
   const cli = (args, status = 0) => execute(join(root, 'eez'), args, status);
   const make = (args, status = 0) => execute('make', args, status, { cwd: root });
-  const steps = () => existsSync(trace)
-    ? readFileSync(trace, 'utf8').trimEnd().split('\n').map(line => line.replace(root + '/', '').split('\t'))
-    : [];
-  return { root, cwd, run, env, cli, make, steps };
+  function records() {
+    if (!existsSync(trace)) return [];
+    return readFileSync(trace, 'utf8').trimEnd().split('\n').map(line => {
+      const fields = line.split('\t');
+      const settings = Object.fromEntries(recorded.map(key => [key, fields.shift()]));
+      fields[0] = fields[0].replace(root + '/', '');
+      return { ...settings, args: fields };
+    });
+  }
+  const steps = () => records().map(row => row.args);
+  return { root, bin, cwd, run, env, cli, make, records, steps };
 }
 
 test('help, malformed commands and missing state never bootstrap or create state', t => {
@@ -56,7 +74,9 @@ test('help, malformed commands and missing state never bootstrap or create state
   assert.equal(cli(['--help']).stdout, help);
   assert.equal(cli(['up', '--help']).stdout, help);
   for (const text of ['deploy [--app', 'register NAME', 'register --file', 'compose --file REQUEST.json',
-    'build pricebook', 'demo counter', 'test e2e call-tree routes', 'recover ID']) assert.ok(help.includes(text));
+    'build pricebook', 'demo counter', 'test e2e call-tree routes', 'recover ID',
+    'up [--rollups N]', 'multi-up', 'prover-broker', 'test prover-pool [--suite NAME]',
+    'test native-joint', 'test multi-many', 'test parity']) assert.ok(help.includes(text));
   for (const args of [
     ['compose', '--id', '0x' + 'ff'.repeat(32), 'books', 'f()'], ['compose', 'books', 'f)('],
     ['to-ethereum', '--id', '0x' + '00'.repeat(32), 'books', 'f()'],
@@ -66,6 +86,10 @@ test('help, malformed commands and missing state never bootstrap or create state
     ['to-aztec', 'books', 'price(uint256)', '7'], ['to-ethereum', 'books', 'f()', '--callback', 'g()'],
     ['to-aztec', '--extra', '0xab', 'books', 'f()', '--callback', 'g()'],
     ['unknown'], ['network'], ['down', 'extra'], ['build', 'bad'], ['demo', 'constructor'],
+    ['up', '--rollups', '0'], ['up', '--rollups=15'], ['network', 'up', '--rollups', '2.5'],
+    ['multi-up', '--rollups'], ['multi-up', '--rollups', '2', 'extra'], ['prover-broker', '--bad'],
+    ['test', 'prover-pool', '--suite'], ['test', 'batch', 'prover-pool', '--suite=parity'],
+    ['test', 'multi', '--suite', 'native'], ['test', 'prover-pool', '--suite', 'native', '--suite', 'native'],
     ['test', 'e2e', 'unknown'], ['deploy', '--app'], ['deploy', 'pricebook', '--app', 'x'],
     ['register'], ['register', '--file'], ['register', '--file', 'pair', 'extra'], ['recover', 'bad'],
     ['compose', '--file'], ['compose', '--chain', 'aztec'], ['compose', '--file=x', '--chain=aztec'],
@@ -152,17 +176,18 @@ test('Make goals run in order and share the base build, network and router', t =
     ['src/run-nodes.ts', 'src/e2e.ts', 'tests/call-tree/test.ts', 'examples/custom/test-routes.ts']);
 });
 
-test('multi-up and isolated suites run their implicit CLI prerequisites', t => {
-  const { make, root, steps } = fixture(t);
-  writeFileSync(join(root, 'scripts/network.sh'), 'echo "$EEZ_ROLLUPS" >> "$TRACE"\n');
+test('startup honors the rollup flag, multi-up defaults, and Make overrides', t => {
+  const { make, cli, records, env } = fixture(t);
+  cli(['multi-up']);
   make(['multi-up']);
   make(['multi-up', 'EEZ_ROLLUPS=3']);
-  assert.deepEqual(steps().filter(row => row[0] === '2' || row[0] === '3'), [['2'], ['3']]);
-  assert.equal(steps().filter(row => row[3] === 'src/run-nodes.ts').length, 2);
-  const start = steps().length;
-  make(['test-batch']);
-  assert.deepEqual(steps().slice(start).map(row => row[0]), ['bootstrap.sh', 'forge', 'node', 'noir/aztec', 'node']);
-  assert.deepEqual(steps().at(-1), ['node', 'tests/batch/test.ts']);
+  env.EEZ_ROLLUPS = '4';
+  cli(['multi-up']);
+  cli(['up', '--rollups=5']);
+  cli(['network', 'up', '--rollups', '14']);
+  const rows = records();
+  assert.deepEqual(rows.filter(r => r.args[0] === 'network.sh').map(r => r.EEZ_ROLLUPS), ['2', '2', '3', '4', '5', '14']);
+  assert.deepEqual(rows.filter(r => r.args[3] === 'src/run-nodes.ts').map(r => r.EEZ_ROLLUPS), ['2', '2', '3', '4', '5']);
 });
 
 test('cold recovery, registration and batched callbacks go to the correct workers', t => {
@@ -199,5 +224,179 @@ test('cold recovery, registration and batched callbacks go to the correct worker
     ['call', join(cwd, 'my request.json')],
     maxExtra,
     batch,
+  ]);
+});
+
+test('all integration Make targets dispatch the same ordered CLI workflows with one build', t => {
+  const { make, cli, steps, root } = fixture(t);
+  const suites = ['parity', 'multi', 'multi-many', 'multi-sim', 'batch', 'proof', 'circuits',
+    'native-workers', 'native-timing', 'native', 'native-joint', 'prover-broker', 'prover-pool'];
+  cli(['test', ...suites, '--suite', 'multi-sim']);
+  const commands = steps();
+  assert.equal(commands.filter(row => row[0] === 'bootstrap.sh').length, 1);
+  assert.equal(commands.filter(row => row[1] === 'scripts/abis.mjs').length, 1);
+  assert.equal(commands.filter(row => row[0] === 'tests/multi/noir/aztec').length, 1);
+  assert.deepEqual(commands.filter(row => row[0] === 'forge').slice(1), [
+    ['forge', 'build', '-j', '1', 'test/ReferenceChecks.sol'],
+    ['forge', 'test', '-j', '1', '--match-path', 'test/Gas.t.sol'],
+    ['forge', 'test', '-j', '1', '--match-path', 'test/ProofPolicy.t.sol'],
+  ]);
+  assert.deepEqual(commands.filter(row => row[0] === 'node').map(row => row.slice(1)), [
+    ['scripts/abis.mjs'], ['tests/parity/bounds.ts'],
+    ['tests/multi/deployment.ts'], ['tests/multi/deployment.ts', '--after-settlement'],
+    ['tests/multi/deployment.ts', '--after-settlement'],
+    ['tests/batch/test.ts'], ['tests/proof/deadline.ts'], ['tests/proof/test.ts'],
+    ['--import', './src/node-hooks.ts', 'tests/proof/worker.ts'],
+    ['tests/proof/native-timing.ts'], ['src/e2e.ts'],
+    ['tests/proof/broker.ts'], ['tests/proof/broker-settlement.ts'], ['tests/proof/pool.ts', 'multi-sim'],
+  ]);
+  assert.deepEqual(commands.filter(row => row[0] === 'flock' && row[3] !== 'src/run-nodes.ts').map(row => row.slice(3)), [
+    ['tests/parity/test.ts'], ['tests/multi/test.ts'], ['tests/multi/ethereum.ts'], ['tests/multi/rollback.ts'],
+    ['tests/multi/many.ts'], ['tests/multi/test.ts'], ['tests/multi/ethereum.ts'], ['tests/multi/rollback.ts'],
+    ['tests/multi/test.ts', '--one-settlement'],
+  ]);
+  for (const name of ['deployment.sh', 'epoch-fixture.sh', 'test-circuits.sh', 'prover-tools.sh']) {
+    assert.equal(commands.filter(row => row[0] === name).length, 1, name);
+  }
+  make(['-j', '4', ...suites.map(s => 'test-' + s), 'SUITE=test-multi-sim']);
+  const normalize = rows => rows.map(row => row.map(arg => arg.replace(root, '').replace(/-[\w]{6}\/operation.lock$/, '/operation.lock')));
+  assert.deepEqual(normalize(steps().slice(commands.length)), normalize(commands));
+});
+
+test('disposable networks isolate state and flags from one another and the active sandbox', t => {
+  const { cli, env, root, records, run } = fixture(t);
+  env.EEZ_STATE = env.EEZ_GROUP = join(run, 'existing metadata');
+  cli(['test', 'e2e', 'parity', 'multi-sim', 'multi-many', 'prover-broker', 'routes']);
+  const rows = records();
+  const starts = rows.filter(row => row.args[0] === 'network.sh' && row.args[1] === 'up');
+  const stops = rows.filter(row => row.args[0] === 'network.sh' && row.args[1] === 'down');
+  assert.deepEqual(starts.map(row => [row.EEZ_HIGH_GAS, row.EEZ_ROLLUPS, row.EEZ_PROOF_MODE, row.EEZ_SERIAL_PROVER, row.EEZ_PROOF_WINDOW_MS]), [
+    ['', '', '', '', ''], ['1', '1', '', '', ''], ['', '2', 'simulate', '1', '180000'], ['', '3', '', '', ''],
+  ]);
+  const broker = rows.find(row => row.args[1] === 'tests/proof/broker-settlement.ts');
+  assert.deepEqual([broker.EEZ_ROLLUPS, broker.EEZ_PROOF_MODE, broker.EEZ_PROOF_WINDOW_MS], ['1', 'simulate', '72000']);
+  const disposable = [...starts.slice(1), broker].map(row => row.EEZ_RUN_DIR);
+  assert.equal(new Set(disposable).size, 4);
+  assert.ok(disposable.every(dir => dir.startsWith(join(root, '.state') + '/')));
+  assert.deepEqual(stops.map(row => row.EEZ_RUN_DIR), disposable);
+  for (const row of rows.filter(row => row.args[0] === 'flock')) {
+    assert.equal(row.args[1], join(row.EEZ_RUN_DIR, 'operation.lock'));
+    assert.equal(row.EEZ_STATE, row.EEZ_RUN_DIR === run ? env.EEZ_STATE : '');
+    assert.equal(row.EEZ_GROUP, row.EEZ_RUN_DIR === run ? env.EEZ_GROUP : '');
+  }
+  assert.equal(rows.at(-1).EEZ_RUN_DIR, run);
+});
+
+test('worker checks share tool setup, remove temporary files, and leave caller settings intact', t => {
+  const { cli, records, env, root } = fixture(t);
+  env.EEZ_PROOF_WINDOW_MS = '123456';
+  env.BB_BINARY_PATH = '/custom tools/bb';
+  cli(['test', 'native-joint', 'native-timing', 'batch', 'proof']);
+  const rows = records();
+  const worker = rows.find(row => row.args.includes('tests/proof/worker.ts'));
+  assert.equal(worker.EEZ_PROOF_MODE, 'native');
+  assert.equal(worker.BB_BINARY_PATH, env.BB_BINARY_PATH);
+  assert.equal(worker.NOIR_EXECUTE_BINARY_PATH, join(root, '.state/prover-bin/noir-execute'));
+  assert.ok(worker.EEZ_STATE.startsWith(join(root, '.state/worker-test-')));
+  assert.ok(!existsSync(worker.EEZ_STATE));
+  const starts = rows.filter(r => r.args[0] === 'network.sh' && r.args[1] === 'up');
+  assert.deepEqual(starts.map(r => [r.EEZ_PROOF_MODE, r.EEZ_PROOF_WINDOW_MS, r.EEZ_ROLLUPS]),
+    [['native', '123456', '2'], ['native', '123456', '1']]);
+  const batch = rows.find(r => r.args[1] === 'tests/batch/test.ts');
+  assert.equal(batch.EEZ_PROOF_MODE, '');
+  assert.ok(batch.EEZ_STATE.startsWith(join(root, '.state/batch-')));
+  assert.ok(rows.at(-1).EEZ_STATE.startsWith(join(root, '.state/proof-')));
+});
+
+test('broker modes and the default pool suite are available through CLI and Make', t => {
+  const { cli, make, env, records } = fixture(t);
+  cli(['prover-broker']);
+  env.EEZ_PROOF_MODE = 'simulate';
+  make(['prover-broker']);
+  cli(['test', 'prover-pool']);
+  make(['test-prover-pool', 'SUITE=test-native-joint']);
+  const rows = records();
+  const brokers = rows.filter(r => r.args.includes('src/serve-prover.ts'));
+  assert.deepEqual(brokers.map(r => r.EEZ_PROOF_MODE), ['native', 'simulate']);
+  assert.ok(brokers.every(r => r.args[1] === '--import' && r.EEZ_STATE.includes('/.state/broker-')));
+  assert.equal(rows.filter(r => r.args[0] === 'prover-tools.sh').length, 1);
+  assert.deepEqual(rows.filter(r => r.args[1] === 'tests/proof/pool.ts').map(r => r.args[2]), ['native-timing', 'native-joint']);
+});
+
+test('the pool runs its selected CLI suite with both brokers even when Make is unavailable', t => {
+  const { root, bin, env, records } = fixture(t);
+  mkdirSync(join(root, 'tests/proof'));
+  const pool = 'tests/proof/pool.ts';
+  copyFileSync(join(import.meta.dirname, '..', pool), join(root, pool));
+  // Use the real pool driver and CLI with small IPC peers in place of the SDK.
+  writeFileSync(join(root, 'src/node-hooks.ts'), '');
+  writeFileSync(join(root, 'src/proof-config.ts'), 'export function checkBrokerAddress() {}\n');
+  writeFileSync(join(root, 'src/serve-prover.ts'), `
+    process.on('disconnect', () => process.exit(0));
+    process.send('http://127.0.0.1:' + (10000 + process.pid % 50000));
+  `);
+  writeFileSync(join(bin, 'make'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+  const result = spawnSync(process.execPath, [pool, 'multi-sim'], {
+    cwd: root, env: { ...env, PATH: bin + ':' + env.PATH }, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const test = records().find(row => row.args[3] === 'tests/multi/test.ts');
+  assert.equal(test.EEZ_PROOF_MODE, 'simulate');
+  assert.equal(new Set(test.EEZ_PROVER_BROKERS.split(',')).size, 2);
+});
+
+test('a failed suite shuts down only its network, preserves status and skips later suites', t => {
+  const { cli, env, run, records } = fixture(t);
+  env.FAIL_STEP = 'tests/multi/test.ts';
+  cli(['test', 'multi-sim', 'batch'], 17);
+  const rows = records();
+  const last = rows.at(-1);
+  assert.deepEqual(last.args, ['network.sh', 'down']);
+  assert.notEqual(last.EEZ_RUN_DIR, run);
+  assert.equal(last.EEZ_RUN_DIR, rows.at(-2).EEZ_RUN_DIR);
+  assert.ok(rows.at(-2).args.includes(env.FAIL_STEP));
+  env.FAIL_STEP = 'tests/proof/worker.ts';
+  cli(['test', 'native'], 17);
+  const worker = records().at(-1);
+  assert.ok(worker.args.includes(env.FAIL_STEP));
+  assert.ok(!existsSync(worker.EEZ_STATE));
+});
+
+test('shutdown failure fails a passing suite and preserves an earlier failure', t => {
+  const { cli, root, env } = fixture(t);
+  const script = join(root, 'scripts/network.sh');
+  writeFileSync(script, readFileSync(script, 'utf8') + '\nif [[ $1 == down ]]; then exit 19; fi\n');
+  assert.match(cli(['test', 'multi-sim'], 19).stderr, /Could not stop the test network/);
+  env.FAIL_STEP = 'tests/multi/test.ts';
+  assert.match(cli(['test', 'multi-sim'], 17).stderr, /Could not stop the test network/);
+});
+
+test('interrupting a suite forwards the signal and runs network cleanup', { timeout: 10000 }, async t => {
+  const { root, cwd, env, records } = fixture(t);
+  writeFileSync(join(root, 'tests/multi/deployment.sh'), 'echo ready\nexec sleep 30\n');
+  const child = spawn(join(root, 'eez'), ['test', 'multi'], { cwd, env, stdio: ['ignore', 'pipe', 'ignore'] });
+  t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM'); });
+  const exited = once(child, 'exit');
+  const [message] = await once(child.stdout, 'data');
+  assert.match(message.toString(), /ready/);
+  child.kill('SIGTERM');
+  assert.deepEqual(await exited, [null, 'SIGTERM']);
+  assert.deepEqual(records().at(-1).args, ['network.sh', 'down']);
+});
+
+test('native timing diagnoses a missed deployment window before shutdown and keeps the failure', t => {
+  const { cli, root, steps } = fixture(t);
+  const script = join(root, 'scripts/network.sh');
+  writeFileSync(script, readFileSync(script, 'utf8') + `
+if [[ $1 == up ]]; then
+  mkdir -p "$EEZ_RUN_DIR/active"
+  echo '{"reason":"Aztec proof missed its publication window"}' > "$EEZ_RUN_DIR/active/rejected-deploy.json"
+  exit 23
+fi
+`);
+  const result = cli(['test', 'native-timing', 'native'], 23);
+  assert.match(result.stderr, /Aztec proof missed its publication window/);
+  assert.deepEqual(steps().slice(-3), [
+    ['network.sh', 'up'], ['node', 'tests/proof/timeout.ts', '--native'], ['network.sh', 'down'],
   ]);
 });

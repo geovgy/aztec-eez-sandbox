@@ -124,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        checks: [test-parity, test-multi, test-multi-many, test-multi-sim, 'test-batch test-proof test-circuits test-prover-broker']
+        checks: [parity, multi, multi-many, multi-sim, 'batch proof circuits prover-broker']
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -133,7 +133,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Run isolated EEZ integration checks
-        run: make ${{ matrix.checks }}
+        run: ./eez test ${{ matrix.checks }}
       - name: Check the reference and tracked files
         run: git diff --exit-code --ignore-submodules=none
 
@@ -159,18 +159,18 @@ jobs:
           free -h
           if [[ "$USE_LEGACY_MSM" == true ]]; then export BB_MSM_LEGACY=1; fi
           case "$NATIVE_SUITE" in
-            strict|measure) suite=test-native-timing ;;
-            single) suite=test-native ;;
-            joint) export EEZ_SERIAL_PROVER=1; suite=test-native-joint ;;
+            strict|measure) suite=native-timing ;;
+            single) suite=native ;;
+            joint) export EEZ_SERIAL_PROVER=1; suite=native-joint ;;
             *) exit 1 ;;
           esac
           if [[ "$BROKER_AGENTS" == off ]]; then
-            make "$suite"
+            ./eez test "$suite"
           else
-            EEZ_PROVER_AGENTS="$BROKER_AGENTS" make test-prover-pool SUITE="$suite"
+            EEZ_PROVER_AGENTS="$BROKER_AGENTS" ./eez test prover-pool --suite "$suite"
           fi
       - name: Check native rejection of simulated worker output
-        run: EEZ_PROOF_MODE=native make test-prover-broker
+        run: EEZ_PROOF_MODE=native ./eez test prover-broker
       - name: Report the total and inclusion times
         if: always()
         shell: bash

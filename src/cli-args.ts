@@ -1,7 +1,7 @@
 // Syntax is shared by the launcher and the locked worker. Keep it independent
 // of deployment state, generated artifacts and the Aztec toolchain.
 import { resolve } from 'node:path';
-import { MAX_PAYLOAD_BYTES } from './limits.ts';
+import { MAX_PAYLOAD_BYTES, PEER_PUBLISHERS } from './limits.ts';
 
 export class UsageError extends Error {}
 
@@ -43,14 +43,42 @@ function option(args: string[]) {
   return { flag, value };
 }
 
-export function singleOption(args: string[], expected: string) {
+export function singleOption(args: string[], expected: string, label = 'PATH') {
   const rest = [...args];
   if (rest[0] !== expected && !rest[0]?.startsWith(expected + '=')) {
-    throw new UsageError(`Expected ${expected} PATH`);
+    throw new UsageError(`Expected ${expected} ${label}`);
   }
   const { value } = option(rest);
-  if (rest.length) throw new UsageError(`Expected only ${expected} PATH`);
+  if (rest.length) throw new UsageError(`Expected only ${expected} ${label}`);
   return value;
+}
+
+export function rollupCount(args: string[], fallback?: string) {
+  const value = args.length ? singleOption(args, '--rollups', 'COUNT') : fallback;
+  const max = 1 + PEER_PUBLISHERS.length;
+  if (value !== undefined && (!/^[1-9]\d*$/.test(value) || Number(value) > max)) {
+    throw new UsageError(`Expected --rollups to be an integer from 1 to ${max}`);
+  }
+  return value;
+}
+
+export const poolSuites = ['native-timing', 'native', 'native-joint', 'multi-sim'];
+
+// Parse the entire list before running even the first prerequisite.
+export function testArgs(args: string[], suites: object) {
+  const rest = [...args];
+  if (!rest.length) throw new UsageError('Expected ./eez test SUITE [SUITE...]');
+  const steps: { name: string; suite?: string }[] = [];
+  while (rest.length) {
+    const name = rest.shift()!;
+    if (!Object.hasOwn(suites, name)) throw new UsageError('Unknown test suite: ' + name);
+    if (name === 'prover-pool' && (rest[0] === '--suite' || rest[0]?.startsWith('--suite='))) {
+      const { value } = option(rest);
+      if (!poolSuites.includes(value)) throw new UsageError('Expected --suite ' + poolSuites.join('|'));
+      steps.push({ name, suite: value });
+    } else steps.push({ name });
+  }
+  return steps;
 }
 
 export function requestArgs(action: 'compose' | 'simulate', args: string[]) {

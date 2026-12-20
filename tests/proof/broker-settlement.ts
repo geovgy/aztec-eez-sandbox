@@ -20,7 +20,7 @@ import { has, read } from '../../src/state.ts';
 import { checkRejectedApplication, checkRejectedDeployment, verifyTiming } from './measure.ts';
 
 if (!process.env.EEZ_RUN_DIR || has('network') || !['simulate', 'native'].includes(process.env.EEZ_PROOF_MODE ?? '')) {
-  throw Error('Use make test-prover-broker');
+  throw Error('Run ./eez test prover-broker');
 }
 const shared = new TestCircuitProver();
 const worker = new TestCircuitProver();

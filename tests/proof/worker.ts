@@ -16,7 +16,7 @@ import { serialProofJobs, withProofWindow } from '../../src/proof-window.ts';
 import { has, stateDir } from '../../src/state.ts';
 
 if (!process.env.EEZ_STATE || has('network') || process.env.EEZ_PROOF_MODE !== 'native') {
-  throw Error('Use make test-native-workers');
+  throw Error('Run ./eez test native-workers');
 }
 const dir = stateDir();
 const config = nativeConfig();

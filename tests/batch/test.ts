@@ -15,7 +15,7 @@ import { deployer, ethereum, ethereumAccounts, evmWallet } from '../../src/ether
 import { candidateBlock, withL1Lock } from '../../src/l1-bundle.ts';
 import { artifact, has, save } from '../../src/state.ts';
 
-if (!process.env.EEZ_STATE || has('network')) throw Error('Use make test-batch with an isolated state directory');
+if (!process.env.EEZ_STATE || has('network')) throw Error('Run ./eez test batch to use an isolated state directory');
 const net = await startAnvil({ port: 0 });
 try {
   save('network', { l1: net.rpcUrl });

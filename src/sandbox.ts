@@ -1,15 +1,16 @@
 // Keep this module usable before bootstrap, without the SDK or generated ABIs.
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once as onEvent } from 'node:events';
 import { mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const root = resolve(import.meta.dirname, '..');
+export const root = resolve(import.meta.dirname, '..');
 const runDir = resolve(root, process.env.EEZ_RUN_DIR || '.state');
 const state = resolve(root, process.env.EEZ_STATE || join(runDir, 'active'));
 const home = resolve(root, process.env.AZTEC_HOME || join(homedir(), '.aztec'));
 const tools = join(home, 'versions/6.0.0');
-const forge = join(tools, 'internal-bin/forge');
+export const forge = join(tools, 'internal-bin/forge');
 
 const env = {
   ...process.env,
@@ -23,121 +24,140 @@ const env = {
   UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '2',
 };
 
-function run(command: string, args: string[], { cwd = root, progress = false, quiet = false } = {}) {
-  const result = spawnSync(command, args, {
-    cwd, env: { ...env, LOG_LEVEL: process.env.LOG_LEVEL || (quiet ? 'silent' : 'warn') },
-    stdio: ['inherit', progress ? 2 : 1, 'inherit'],
-  });
-  if (result.error) throw result.error;
-  if (result.signal) process.kill(process.pid, result.signal);
-  if (result.status !== 0) process.exit(result.status ?? 1);
+// Let suite cleanup run before the launcher propagates the child's exit status.
+export class CommandFailure extends Error {
+  status: number;
+  signal: NodeJS.Signals | null;
+
+  constructor(status: number | null, signal: NodeJS.Signals | null) {
+    super();
+    this.status = status ?? 1;
+    this.signal = signal;
+  }
 }
 
-function compile(directory: string) {
-  run('aztec', ['compile'], { cwd: resolve(root, directory), progress: true });
+type Options = { cwd?: string; progress?: boolean; quiet?: boolean; env?: NodeJS.ProcessEnv; interactive?: boolean };
+
+export async function run(command: string, args: string[], options: Options = {}) {
+  const child = spawn(command, args, {
+    cwd: options.cwd ?? root,
+    env: { ...env, LOG_LEVEL: process.env.LOG_LEVEL || (options.quiet ? 'silent' : 'warn'), ...options.env },
+    stdio: ['inherit', options.progress ? 2 : 1, 'inherit'],
+    // Include grandchildren (e.g. the command under flock) when interrupted.
+    detached: !options.interactive,
+  });
+  let interrupted: NodeJS.Signals | undefined;
+  function forward(signal: NodeJS.Signals) {
+    interrupted = signal;
+    if (child.pid) {
+      try { process.kill(options.interactive ? child.pid : -child.pid, signal); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err; }
+    }
+  }
+  process.on('SIGINT', forward);
+  process.on('SIGTERM', forward);
+  try {
+    const [status, signal] = await onEvent(child, 'exit');
+    if (interrupted || status !== 0) throw new CommandFailure(status, interrupted ?? signal);
+  } finally {
+    process.off('SIGINT', forward);
+    process.off('SIGTERM', forward);
+  }
+}
+
+const compiled = new Set<string>();
+export async function compile(directory: string) {
+  const cwd = resolve(root, directory);
+  if (compiled.has(cwd)) return;
+  await run('aztec', ['compile'], { cwd, progress: true });
+  compiled.add(cwd);
 }
 
 function isFile(path: string) {
   return statSync(path, { throwIfNoEntry: false })?.isFile();
 }
 
-function operation(script: string, args: string[] = [], options: { progress?: boolean; quiet?: boolean } = {}) {
-  run('flock', [join(runDir, 'operation.lock'), 'node', script, ...args], options);
-}
-
 // Ordered test suites and Make goals share prerequisites within one process.
-function once<Args extends unknown[]>(task: (...args: Args) => void) {
+export function once<Args extends unknown[]>(task: (...args: Args) => Promise<void>) {
   let done = false;
-  return (...args: Args) => {
-    if (!done) task(...args);
+  return async (...args: Args) => {
+    if (!done) await task(...args);
     done = true;
   };
 }
 
-export const bootstrap = once(() => run('bash', ['scripts/bootstrap.sh'], { progress: true }));
+// Keep the controlling terminal for package managers that prompt via sudo.
+export const bootstrap = once(() => run('bash', ['scripts/bootstrap.sh'], { progress: true, interactive: true }));
 
-export const build = once(() => {
-  bootstrap();
-  run(forge, ['build', '-j', '1', '--skip', 'test', '--skip', 'script'], { progress: true });
-  run('node', ['scripts/abis.mjs'], { progress: true });
-  compile('noir');
+export const build = once(async () => {
+  await bootstrap();
+  await run(forge, ['build', '-j', '1', '--skip', 'test', '--skip', 'script'], { progress: true });
+  await run('node', ['scripts/abis.mjs'], { progress: true });
+  await compile('noir');
 });
 
-export function typecheck() {
-  build();
-  run('node_modules/.bin/tsc', []);
+export async function typecheck() {
+  await build();
+  await run('node_modules/.bin/tsc', []);
 }
 
-export const network = once(() => {
-  build();
-  run('bash', ['scripts/network.sh', 'up'], { progress: true });
-});
-
-export function down() {
-  run('bash', ['scripts/network.sh', 'down']);
+// Build artifacts are shared. Startup, router deployment and locks belong to
+// one network, including when a command mixes disposable and reusable suites.
+export function networkCommands(settings: NodeJS.ProcessEnv = {}) {
+  const lock = join(settings.EEZ_RUN_DIR ?? runDir, 'operation.lock');
+  function operation(script: string, args: string[] = [], options: Pick<Options, 'progress' | 'quiet'> = {}) {
+    return run('flock', [lock, 'node', script, ...args], { env: settings, ...options });
+  }
+  const network = once(async () => {
+    await build();
+    await run('bash', ['scripts/network.sh', 'up'], { env: settings, progress: true });
+  });
+  const up = once(async ({ progress = false } = {}) => {
+    await network();
+    for (const dir of ['custom-router', 'discovery-router', 'ethereum-proxy']) await compile(dir);
+    await operation('src/run-nodes.ts', ['src/custom-cli.ts', 'up'], { progress });
+  });
+  const down = () => run('bash', ['scripts/network.sh', 'down'], { env: settings });
+  return { network, up, down, operation };
 }
 
-export const up = once(({ progress = false } = {}) => {
-  network();
-  for (const dir of ['custom-router', 'discovery-router', 'ethereum-proxy']) compile(dir);
-  operation('src/run-nodes.ts', ['src/custom-cli.ts', 'up'], { progress });
+export const active = networkCommands();
+export const { network, up, down, operation } = active;
+
+export const pricebook = once(async () => {
+  await up({ progress: true });
+  await compile('examples/custom/noir');
 });
 
-export const pricebook = once(() => {
-  up({ progress: true });
-  compile('examples/custom/noir');
-});
-
-export function deploy(directory = join(root, 'examples/starter')) {
+export async function deploy(directory = join(root, 'examples/starter')) {
   const app = resolve(directory);
   if (!isFile(join(app, 'deploy.ts')) || !statSync(join(app, 'noir'), { throwIfNoEntry: false })?.isDirectory()) {
     throw Error(`Expected deploy.ts and a noir directory in ${app}`);
   }
-  up({ progress: true });
-  compile(join(app, 'noir'));
-  operation(join(app, 'deploy.ts'));
+  await up({ progress: true });
+  await compile(join(app, 'noir'));
+  await operation(join(app, 'deploy.ts'));
 }
 
-export function deployPricebook() {
-  pricebook();
-  operation('examples/custom/deploy.ts');
+export async function deployPricebook() {
+  await pricebook();
+  await operation('examples/custom/deploy.ts');
 }
 
 export const demos = {
-  counter() {
-    up({ progress: true });
-    compile('examples/counter/noir');
-    operation('src/demo.ts');
+  async counter() {
+    await up({ progress: true });
+    await compile('examples/counter/noir');
+    await operation('src/demo.ts');
   },
-  pricebook() {
-    pricebook();
-    operation('examples/custom/demo.ts');
+  async pricebook() {
+    await pricebook();
+    await operation('examples/custom/demo.ts');
   },
-  swap() {
-    up({ progress: true });
-    compile('examples/swap/noir');
-    operation('examples/swap/demo.ts');
-  },
-};
-
-export const suites = {
-  e2e() {
-    network();
-    operation('src/e2e.ts');
-  },
-  'call-tree'() {
-    up({ progress: true });
-    compile('tests/call-tree/noir');
-    operation('tests/call-tree/test.ts');
-  },
-  routes() {
-    pricebook();
-    operation('examples/custom/test-routes.ts');
-  },
-  reference() {
-    bootstrap();
-    mkdirSync(join(root, '.state'), { recursive: true });
-    run('flock', ['.state/reference.lock', 'bash', 'scripts/reference.sh']);
+  async swap() {
+    await up({ progress: true });
+    await compile('examples/swap/noir');
+    await operation('examples/swap/demo.ts');
   },
 };
 
@@ -150,5 +170,5 @@ export function call(action: string, args: string[]) {
   if (action === 'recover') return run('node', ['src/recover.ts', ...args], { quiet: true });
   // A caller may have only an EEZ_STATE metadata copy in this checkout.
   mkdirSync(runDir, { recursive: true });
-  operation('src/custom-cli.ts', [action, ...args], { quiet: true });
+  return operation('src/custom-cli.ts', [action, ...args], { quiet: true });
 }

@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { resolve } from 'node:path';
-import { addressArg, idArg, namedArgs, requestArgs, singleOption, UsageError } from './src/cli-args.ts';
+import {
+  addressArg, idArg, namedArgs, poolSuites, requestArgs, rollupCount, singleOption, testArgs, UsageError,
+} from './src/cli-args.ts';
+import { proverBroker, suites } from './src/cli-suites.ts';
 import * as sandbox from './src/sandbox.ts';
 
 const help = `Aztec EEZ Sandbox
@@ -9,8 +12,9 @@ Setup and local network
   ./eez bootstrap                 Install or reuse Aztec 6.0.0 and fetch dependencies
   ./eez build                     Compile contracts and generate TypeScript ABIs
   ./eez typecheck                 Build and check TypeScript
-  ./eez network up                Start or reuse Aztec and Anvil with base contracts
-  ./eez up                        Also enable the EEZ router and proxies
+  ./eez network up [--rollups N]  Start or reuse Aztec and Anvil with base contracts
+  ./eez up [--rollups N]          Also enable EEZ on each of 1–14 Aztec nodes
+  ./eez multi-up [--rollups N]    Start two nodes on one Anvil (or set EEZ_ROLLUPS)
   ./eez down                      Stop the local network
 
 Deployments and demos (start or reuse EEZ automatically)
@@ -35,9 +39,27 @@ Explicit routes
   ./eez to-aztec [--id ID] [--static] NAME 'fn(types)' [ARGS...] --callback 'fn(types)' [ARGS...]
 
 Tests (run one or more suites in order)
-  ./eez test e2e|call-tree|routes|reference [SUITE...]
+  ./eez test SUITE [SUITE...]
   ./eez test e2e call-tree routes
   ./eez test reference            Run the pinned baseline without starting Aztec
+  ./eez test parity               Check delivery gas, encoding limits and rollback
+  ./eez test multi                Test two rollups, deployment recovery and replay
+  ./eez test multi-many           Test three or more rollups and subsets
+  ./eez test multi-sim            Simulate both provers and test expiry
+  ./eez test batch                Check batch lifecycle and proof thresholds
+  ./eez test proof                Verify the pinned Aztec epoch proof on Anvil
+  ./eez test circuits             Exercise live circuit inputs and deadlines
+
+Provers (native proving requires Linux and the pinned AVM tools)
+  ./eez test native-workers       Interrupt and restart a native worker
+  ./eez test native-timing        Measure native proof preparation and inclusion
+  ./eez test native               Generate and verify fresh proofs
+  ./eez test native-joint         Prove one nested call across two rollups
+  ./eez prover-broker             Serve a loopback broker (native by default)
+  ./eez test prover-broker        Test broker cancellation and settlement
+  ./eez test prover-pool [--suite NAME]
+                                  Run one broker per rollup (default suite is native-timing)
+                                  Choose from ${poolSuites.join(', ')}
 
 The first build can install flock and select Aztec 6.0.0.
 Register a remote contract once to get its proxy on the calling chain.
@@ -62,25 +84,36 @@ Append --then followed by another call on the same destination chain to submit o
 function withoutArgs(task) {
   return args => {
     if (args.length) throw new UsageError('This command takes no arguments');
-    task();
+    return task();
   };
 }
 
 function callCommand(action, validate) {
   return args => {
     validate(action, args);
-    sandbox.call(action, args);
+    return sandbox.call(action, args);
   };
+}
+
+function startup(args, fallback = process.env.EEZ_ROLLUPS) {
+  const count = rollupCount(args, fallback);
+  return count === process.env.EEZ_ROLLUPS ? sandbox.active : sandbox.networkCommands({ EEZ_ROLLUPS: count });
 }
 
 const commands = {
   bootstrap: withoutArgs(sandbox.bootstrap),
   typecheck: withoutArgs(sandbox.typecheck),
-  up: withoutArgs(sandbox.up),
+  up(args) {
+    return startup(args).up();
+  },
+  'multi-up'(args) {
+    return startup(args, process.env.EEZ_ROLLUPS ?? '2').up();
+  },
+  'prover-broker': withoutArgs(proverBroker),
   down: withoutArgs(sandbox.down),
   network(args) {
-    if (args.length !== 1 || args[0] !== 'up') throw new UsageError('Expected ./eez network up');
-    sandbox.network();
+    if (args[0] !== 'up') throw new UsageError('Expected ./eez network up [--rollups N]');
+    return startup(args.slice(1)).network();
   },
   build(args) {
     if (!args.length) return sandbox.build();
@@ -90,19 +123,18 @@ const commands = {
   deploy(args) {
     if (!args.length) return sandbox.deploy();
     if (args.length === 1 && args[0] === 'pricebook') return sandbox.deployPricebook();
-    sandbox.deploy(singleOption(args, '--app'));
+    return sandbox.deploy(singleOption(args, '--app'));
   },
   demo(args) {
     if (args.length !== 1 || !Object.hasOwn(sandbox.demos, args[0])) {
       throw new UsageError('Expected ./eez demo counter|pricebook|swap');
     }
-    sandbox.demos[args[0]]();
+    return sandbox.demos[args[0]]();
   },
-  test(args) {
-    if (!args.length || args.some(name => !Object.hasOwn(sandbox.suites, name))) {
-      throw new UsageError('Expected ./eez test e2e|call-tree|routes|reference [SUITE...]');
+  async test(args) {
+    for (const { name, suite } of testArgs(args, suites)) {
+      await suites[name](suite);
     }
-    for (const suite of args) sandbox.suites[suite]();
   },
   register(args) {
     const [first] = args;
@@ -115,15 +147,15 @@ const commands = {
     }
     addressArg(args[1], 32);
     addressArg(args[2], 20);
-    sandbox.call('register', args);
+    return sandbox.call('register', args);
   },
   call(args) {
     if (args.length !== 1 || !args[0] || args[0].startsWith('--')) throw new UsageError('Expected ./eez call REQUEST.json');
-    sandbox.call('call', [resolve(args[0])]);
+    return sandbox.call('call', [resolve(args[0])]);
   },
   recover(args) {
     if (args.length !== 1) throw new UsageError('Expected ./eez recover ID');
-    sandbox.call('recover', [idArg(args[0])]);
+    return sandbox.call('recover', [idArg(args[0])]);
   },
   compose: callCommand('compose', requestArgs),
   simulate: callCommand('simulate', requestArgs),
@@ -131,7 +163,7 @@ const commands = {
   'to-aztec': callCommand('to-aztec', namedArgs),
 };
 
-export function run([command, ...args]) {
+export async function run([command, ...args]) {
   try {
     if (!command || ['help', '-h', '--help'].includes(command)) {
       if (args.length) throw new UsageError('Expected ./eez --help');
@@ -139,12 +171,17 @@ export function run([command, ...args]) {
     }
     if (!Object.hasOwn(commands, command)) throw new UsageError('Unknown command: ' + command);
     if (args.length === 1 && ['-h', '--help'].includes(args[0])) return console.log(help);
-    commands[command](args);
+    await commands[command](args);
   } catch (error) {
+    if (error instanceof sandbox.CommandFailure) {
+      if (error.signal) process.kill(process.pid, error.signal);
+      process.exitCode = error.status;
+      return;
+    }
     console.error(error.message);
     if (error instanceof UsageError) console.error('Run ./eez --help for usage.');
     process.exitCode = error instanceof UsageError ? 2 : 1;
   }
 }
 
-if (import.meta.main) run(process.argv.slice(2));
+if (import.meta.main) await run(process.argv.slice(2));
