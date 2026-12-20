@@ -25,7 +25,7 @@ if (has('deployment')) {
     address: read('deployment').settlement, abi: settlementABI(), functionName: 'user',
   });
   if (authorized.toLowerCase() !== user.address.toLowerCase()) {
-    throw Error('This deployment uses a different Ethereum user. Set EEZ_RUN_DIR to a fresh directory, export it, and run make eez-up');
+    throw Error('This deployment uses a different Ethereum user. Set EEZ_RUN_DIR to a fresh directory, export it, and run ./eez up');
   }
   console.log('Local deployment already exists');
   process.exit(0);

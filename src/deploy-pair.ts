@@ -31,7 +31,7 @@ export async function deployPair(config: PairDeployment) {
   execFileSync(process.env.FORGE_BIN ?? 'forge', [
     'script', config.forgeScript, '--sig', config.forgeSignature, ...config.forgeArgs,
     '--rpc-url', read('network').l1, '--sender', deployer.address, '--unlocked', '--broadcast',
-  ], { cwd: root, env: { ...process.env, FOUNDRY_BROADCAST: broadcast }, stdio: 'inherit' });
+  ], { cwd: root, env: { ...process.env, FOUNDRY_BROADCAST: broadcast }, stdio: ['inherit', 2, 'inherit'] });
   const run = JSON.parse(readFileSync(join(broadcast, basename(config.forgeScript), String(chain), 'run-latest.json'), 'utf8'));
   if (run.returns?.evmApp?.internal_type !== 'address' || !run.returns.evmApp.value) {
     throw Error('The Forge script must return the deployed address as evmApp');

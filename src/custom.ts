@@ -25,7 +25,7 @@ const routerArtifact = () =>
 export async function enableCustom(az: AztecSession) {
   if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(read('network').customProtocolVersion)) {
     throw Error(
-      'This network predates custom routing. Start a fresh network with EEZ_RUN_DIR=.state/custom make eez-up',
+      'This network predates custom routing. Start a fresh network with EEZ_RUN_DIR=.state/custom ./eez up',
     );
   }
   if (!has('custom')) {
@@ -84,7 +84,7 @@ export async function registerProxy(az: AztecSession, noir: string) {
 
 export function requireDiscovery() {
   if (!(read('network').customProtocolVersion >= 4)) {
-    throw Error('Automatic discovery needs a version 4 network. Set EEZ_RUN_DIR to a new directory, export it, and run make eez-up');
+    throw Error('Automatic discovery needs a version 4 network. Set EEZ_RUN_DIR to a new directory, export it, and run ./eez up');
   }
 }
 
@@ -124,7 +124,7 @@ export function resolveRequestedSender(az: AztecSession, fromEthereum: boolean, 
   const sender = senderAddress(value);
   if (!sender) return;
   if (!(read('network').customProtocolVersion >= 6)) {
-    throw Error('Sender selection requires a version 6 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
+    throw Error('Sender selection requires a version 6 sandbox. Set EEZ_RUN_DIR to a fresh directory and run ./eez up');
   }
   return fromEthereum ? hexBytes(ethereumAccount(sender).address, 'sender') : az.account(sender).toString();
 }
@@ -152,7 +152,7 @@ function normalize(request: CustomRequest, continuation = false) {
   const { isStatic = false } = request;
   if (typeof isStatic !== 'boolean') throw Error('isStatic must be a boolean');
   if (isStatic && !(read('network').customProtocolVersion >= 2)) {
-    throw Error('Static calls require network version 2 or later. Start one with EEZ_RUN_DIR=.state/static make eez-up');
+    throw Error('Static calls require network version 2 or later. Start one with EEZ_RUN_DIR=.state/static ./eez up');
   }
   const fromEthereum = request.direction === 'ethereum-to-aztec';
   if (!fromEthereum && request.direction !== 'aztec-to-ethereum') throw Error('Unknown direction');
@@ -181,12 +181,12 @@ async function requireRegistration({ noirApp, evmApp }: Call) {
 }
 
 async function customRouter(az: AztecSession) {
-  if (!has('custom')) throw Error('Run make eez-up on this network first');
+  if (!has('custom')) throw Error('Run ./eez up on this network first');
   return Contract.at(AztecAddress.fromStringUnsafe(read('custom').router), routerArtifact(), az.wallet);
 }
 
-export async function customCall(az: AztecSession, request: CustomRequest | BatchRequest) {
-  if ('calls' in request) return customBatch(az, request);
+export async function customCall(az: AztecSession, request: CustomRequest | BatchRequest, { registerPairs = false } = {}) {
+  if ('calls' in request) return customBatch(az, request, registerPairs);
   const identity: Call = normalize(request);
   const { fromEthereum, isStatic = false } = identity;
   const sender = resolveRequestedSender(az, fromEthereum, request.sender);
@@ -200,7 +200,10 @@ export async function customCall(az: AztecSession, request: CustomRequest | Batc
   if (existing.receipt) return existing.receipt;
   let intent = existing.intent;
   const router = await customRouter(az);
-  await requireRegistration(identity);
+  // Named CLI calls can register discovery-only pairs, but only after input
+  // validation and receipt lookup. Registration can submit a transaction.
+  if (registerPairs) await registerPair(az, identity.noirApp, identity.evmApp);
+  else await requireRegistration(identity);
   if (!intent) {
     const { legs, readAnchor } = await quoteDestinations(az, router, id, [identity], false);
     const { route } = legs[0];
@@ -266,7 +269,7 @@ type Incoming = Pick<Route, 'noirApp' | 'evmApp' | 'data'> & { isStatic?: boolea
 
 export async function compose(az: AztecSession, outer: OuterCall, operation?: Hex, requestedSender?: Hex) {
   if (!(read('network').customProtocolVersion >= 16)) {
-    throw Error('Composition requires a version 16 sandbox. Set EEZ_RUN_DIR to a fresh directory and run make eez-up');
+    throw Error('Composition requires a version 16 sandbox. Set EEZ_RUN_DIR to a fresh directory and run ./eez up');
   }
   const sender = resolveRequestedSender(az, true, requestedSender);
   const bundleSender = sender ?? hexBytes(user.address, 'sender');
@@ -399,7 +402,7 @@ export async function simulateCustom(az: AztecSession, request: CustomRequest | 
   };
 }
 
-async function customBatch(az: AztecSession, request: BatchRequest) {
+async function customBatch(az: AztecSession, request: BatchRequest, registerPairs: boolean) {
   const calls: Call[] = normalizeBatch(request);
   const id = operationId(request.id);
   const { fromEthereum } = calls[0];
@@ -415,7 +418,9 @@ async function customBatch(az: AztecSession, request: BatchRequest) {
   const rpc = ethereum();
   const router = await customRouter(az);
   if (!intent) {
-    await Promise.all(calls.map(requireRegistration));
+    if (registerPairs) {
+      for (const call of calls) await registerPair(az, call.noirApp, call.evmApp);
+    } else await Promise.all(calls.map(requireRegistration));
     const { legs, readAnchor } = await quoteDestinations(az, router, id, calls, true);
     const userSignature = fromEthereum && !staticOnly ? await user.sign({ hash: await rpc.readContract({
       ...composer(), functionName: 'batchIntentHash', args: [id, true, legs],

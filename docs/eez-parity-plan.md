@@ -16,11 +16,11 @@ The [P0 conformance baseline](#conformance-baseline) is in place. Continue with 
 
 ## Conformance baseline
 
-Use the same [EEZ revision `f1535a3`](https://github.com/eez-association/eez-core-protocol/commit/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581) for the sandbox and the reference. When upgrading, update the submodule and [Foundry lock](../foundry.lock) together. Restart any older sandbox with `make network-down` before testing so you deploy the new registry.
+Use the same [EEZ revision `f1535a3`](https://github.com/eez-association/eez-core-protocol/commit/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581) for the sandbox and the reference. When upgrading, update the submodule and [Foundry lock](../foundry.lock) together. Restart any older sandbox with `./eez down` before testing so you deploy the new registry.
 
-Run `make eez-reference` for 27 upstream unit tests and 15 [upstream scenarios](../lib/eez-core-protocol/script/e2e/scenarios) on two Anvil chains. The [runner](../scripts/reference.sh) checks the revision and requires all 4 L1 expressiveness tests, 7 L2 expressiveness tests, 16 pooled ETH tests and every selected scenario to pass. A missing or renamed suite, a changed test count or a skipped test fails the run. Review those counts when updating the pin.
+Run `./eez test reference` for 27 upstream unit tests and 15 [upstream scenarios](../lib/eez-core-protocol/script/e2e/scenarios) on two Anvil chains. The [runner](../scripts/reference.sh) checks the revision and requires all 4 L1 expressiveness tests, 7 L2 expressiveness tests, 16 pooled ETH tests and every selected scenario to pass. A missing or renamed suite, a changed test count or a skipped test fails the run. Review those counts when updating the pin.
 
-Run `make counter-demo test-e2e test-call-tree test-routes` for the Ethereum/Aztec side, then `make network-down`. The two suites check their own fixtures. A reference pass alone says nothing about Aztec support.
+Run `./eez demo counter` and `./eez test e2e call-tree routes` for the Ethereum/Aztec side, then `./eez down`. The two suites check their own fixtures. A reference pass alone says nothing about Aztec support.
 
 | Reference scenario | Sandbox coverage | What to compare |
 |---|---|---|
@@ -55,7 +55,7 @@ Verify zero and nonzero caps, shortages, and a static lookup whose candidate sca
 
 ## P2. Cross-chain token composability
 
-Build on [`make swap-demo`](../README.md#swap-private-aztec-tokens-on-anvil). The demo already combines an Aztec token burn, an Ethereum ERC-20 swap and an Aztec mint in one settlement. Shielding and unshielding happen separately.
+Build on [`./eez demo swap`](../README.md#swap-private-aztec-tokens-on-anvil). The demo already combines an Aztec token burn, an Ethereum ERC-20 swap and an Aztec mint in one settlement. Shielding and unshielding happen separately.
 
 1. Generalize the [Noir swap app](../examples/swap/noir/src/main.nr) and [Ethereum vault](../contracts/examples/SwapVault.sol) to support token operations initiated from either chain. Keep EEZ call value at zero and pass token identities and amounts as application arguments.
 2. Extend the [demo checks](../examples/swap/demo.ts) to nested calls and caught rollbacks. Verify authorization, recipient balances and token supply against vault backing after settlement, rejection and retry. Replaying a settled operation must leave balances unchanged.
@@ -92,7 +92,7 @@ The sandbox allows up to 16 crossings. Each crossing allows up to 256 bytes of a
 
 Consider this adapter when a Solidity application requires native ETH. P1 through P4 can proceed without a custom ETH ledger on Aztec.
 
-At `f1535a3`, an entry can spend the participating rollups' opening balances plus ETH received during that entry. The registry subtracts value before dispatch and restores it on failure. Other rollups' balances and unassigned surplus cannot fund a call, even if the final net delta would be zero. Use the [registry implementation](../lib/eez-core-protocol/src/EEZ.sol) and [pooled ETH tests](../lib/eez-core-protocol/test/EEZPooledEther.t.sol) in `make eez-reference` for these rules. The older net-flow pseudocode in the linked specs omits the pre-dispatch check.
+At `f1535a3`, an entry can spend the participating rollups' opening balances plus ETH received during that entry. The registry subtracts value before dispatch and restores it on failure. Other rollups' balances and unassigned surplus cannot fund a call, even if the final net delta would be zero. Use the [registry implementation](../lib/eez-core-protocol/src/EEZ.sol) and [pooled ETH tests](../lib/eez-core-protocol/test/EEZPooledEther.t.sol) in `./eez test reference` for these rules. The older net-flow pseudocode in the linked specs omits the pre-dispatch check.
 
 ### Proposed Aztec design
 

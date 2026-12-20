@@ -27,7 +27,7 @@ export async function sourceRouter(az: AztecSession, create = false) {
   const known = has('source-router') ? read('source-router').router : undefined;
   const address = known ? AztecAddress.fromStringUnsafe(known) : (await deploy.getInstance()).address;
   if (!known && !await az.node.getContract(address)) {
-    if (!create) throw Error('Run make eez-up to deploy the Aztec EEZ router');
+    if (!create) throw Error('Run ./eez up to deploy the Aztec EEZ router');
     await deploy.send({ from: az.operator, wait: checkpointWait });
   }
   if (create && !known) {

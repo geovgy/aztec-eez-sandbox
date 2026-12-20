@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run against the named books from make pricebook-deploy.
+# Run against the named books from ./eez deploy pricebook.
 set -euo pipefail
 export LOG_LEVEL=silent
 active="${EEZ_RUN_DIR:-.state}/active"
@@ -9,6 +9,17 @@ tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 word() { printf '0x%064x' "$1"; }
 if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
+  ./eez register "$(jq -er .noirApp "$pair")" |
+    jq -e --slurpfile pair "$pair" '.proxy == $pair[0].proxy'
+  ./eez register "$(jq -er .evmApp "$pair")" |
+    jq -e --slurpfile pair "$pair" '.evmApp == $pair[0].evmApp and (.proxy | length) == 66'
+  # Invalid encoded arguments must fail before the first named call can register the pair.
+  rpc=$(jq -er .l1 "$active/network.json")
+  block=$("$cast_bin" block-number --rpc-url "$rpc")
+  if error=$(./eez to-ethereum books 'price(bytes)' "0x$(printf '%0514d' 0)" 2>&1); then exit 1; fi
+  [[ "$error" == *'EEZ buffer exceeds 256 bytes'* ]]
+  [[ $("$cast_bin" block-number --rpc-url "$rpc") == "$block" ]]
+
   # The stored proxy works even before the first buy.
   ./eez compose books 'buyFromLastPrice()' |
     jq -e --arg initial "$(word 0)" --arg next "$(word 3)" '.status == "settled" and .results == [$initial, $next]'
@@ -18,11 +29,11 @@ if [[ $(jq .customProtocolVersion "$active/network.json") -ge 4 ]]; then
     jq -e --arg price "$(word 21)" '.status == "settled" and .results == [$price]'
 fi
 
+out=$(./eez to-ethereum books 'price(uint256)' 7)
+jq -e --arg price "$(word 35)" '.status == "settled" and .result == $price' <<<"$out"
+
 ./eez register mybooks "$(jq -er .noirApp "$pair")" "$(jq -er .evmApp "$pair")" |
   jq -e --slurpfile pair "$pair" '. == $pair[0]'
-
-out=$(./eez to-ethereum mybooks 'price(uint256)' 7)
-jq -e --arg price "$(word 35)" '.status == "settled" and .result == $price' <<<"$out"
 
 # The same ID and equivalent JSON must resolve to the previously mined transaction.
 jq --arg id "$(jq -er .id <<<"$out")" --arg data "$("$cast_bin" calldata 'price(uint256)' 7)" \
