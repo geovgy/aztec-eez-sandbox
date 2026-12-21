@@ -1,3 +1,4 @@
+import { cliName } from './cli-name.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BatchCall, Contract } from '@aztec-labs/aztec.js/contracts';
@@ -104,7 +105,7 @@ export async function registerProxy(az: AztecSession, noir: string) {
 
 export function requireDiscovery() {
   if (read('network').customProtocolVersion !== CUSTOM_PROTOCOL_VERSION) {
-    throw Error(`EEZ routes require a version ${CUSTOM_PROTOCOL_VERSION} sandbox. Start a fresh network with ./eez down and then ./eez up`);
+    throw Error(`EEZ routes require a version ${CUSTOM_PROTOCOL_VERSION} sandbox. Start a fresh network with ${cliName} down and then ${cliName} up`);
   }
 }
 
@@ -121,7 +122,7 @@ export async function ethereumProxyForAztec(address: Hex) {
   const noirApp = noirAddress(address);
   const proxy = await proxyFor(noirApp);
   const registered = await ethereum().readContract({ ...composer(), functionName: 'noirForProxy', args: [proxy] });
-  if (registered !== noirApp) throw Error(`No Ethereum proxy for ${noirApp}. Run ./eez register ${noirApp} first`);
+  if (registered !== noirApp) throw Error(`No Ethereum proxy for ${noirApp}. Run ${cliName} register ${noirApp} first`);
   return proxy;
 }
 
@@ -201,7 +202,7 @@ async function requireRegistration({ noirApp, evmApp }: Call) {
 }
 
 async function customRouter(az: AztecSession) {
-  if (!has('custom')) throw Error('Run ./eez up on this network first');
+  if (!has('custom')) throw Error(`Run ${cliName} up on this network first`);
   return Contract.at(AztecAddress.fromStringUnsafe(read('custom').router), routerArtifact(), az.wallet);
 }
 

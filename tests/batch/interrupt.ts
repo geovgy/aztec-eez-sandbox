@@ -1,5 +1,6 @@
 // A short-lived builder child. Bypass normal exception cleanup so that
 // each new process has to reconcile the previous publisher's journal.
+import { cliName } from '../../src/cli-name.ts';
 import assert from 'node:assert/strict';
 import { createTestClient, http, type Hex } from 'viem';
 import { ethereum } from '../../src/ethereum.ts';
@@ -7,7 +8,7 @@ import { candidateBlock, withL1Lock } from '../../src/candidate-block.ts';
 import { has, read, save } from '../../src/state.ts';
 
 const phase = process.argv[2];
-if (!process.env.EEZ_STATE || !['staged', 'mined', 'accepted', 'commit'].includes(phase)) throw Error('Run ./eez test batch');
+if (!process.env.EEZ_STATE || !['staged', 'mined', 'accepted', 'commit'].includes(phase)) throw Error(`Run ${cliName} test batch`);
 const { raw, parent, timestamp, hashes } = read('interrupt-tx');
 await withL1Lock(async () => {
   if (parent) {

@@ -13,7 +13,7 @@ const recorded = [
 ];
 
 function fixture(t) {
-  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'eez cli ')));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'aztec-eez cli ')));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const root = join(cwd, 'checkout');
   const home = join(cwd, 'Aztec home');
@@ -27,8 +27,8 @@ function fixture(t) {
     'examples/custom/noir', 'examples/starter/noir', 'tests/call-tree/noir', 'tests/multi/noir', 'tests/parity/noir']) {
     mkdirSync(join(root, dir), { recursive: true });
   }
-  for (const file of ['package.json', 'Makefile', 'eez', 'scripts/make.mjs',
-    'src/sandbox.ts', 'src/cli-suites.ts', 'src/cli-args.ts', 'src/limits.ts']) {
+  for (const file of ['package.json', 'Makefile', 'aztec-eez', 'scripts/make.mjs',
+    'src/cli-name.ts', 'src/sandbox.ts', 'src/cli-suites.ts', 'src/cli-args.ts', 'src/limits.ts']) {
     copyFileSync(join(import.meta.dirname, '..', file), join(root, file));
   }
   // Record each command and working directory without loading the SDK.
@@ -53,7 +53,7 @@ if [[ -n "$FAIL_STEP" && ( "$FAIL_STEP" == "$name" || " $* " == *" $FAIL_STEP "*
     assert.equal(result.status, status, `${command} ${args.join(' ')}\n${result.stderr}`);
     return result;
   }
-  const cli = (args, status = 0) => execute(join(root, 'eez'), args, status);
+  const cli = (args, status = 0) => execute(join(root, 'aztec-eez'), args, status);
   const make = (args, status = 0) => execute('make', args, status, { cwd: root });
   function records() {
     if (!existsSync(trace)) return [];
@@ -95,7 +95,7 @@ test('help, malformed commands and missing state never bootstrap or create state
     ['compose', '--file'], ['compose', '--chain', 'aztec'], ['compose', '--file=x', '--chain=aztec'],
     ['simulate', '--file', '--sender', 'address'], ['call'], ['to-ethereum', 'pair', 'f()', '--then'],
   ]) assert.match(cli(args, 2).stderr, /--help/);
-  assert.match(cli(['call', 'request.json'], 1).stderr, /\.\/eez up/);
+  assert.match(cli(['call', 'request.json'], 1).stderr, /\.\/aztec-eez up/);
   assert.deepEqual(steps(), []);
   for (const path of [run, join(root, '.state'), join(root, 'node_modules')]) assert.ok(!existsSync(path));
 });
@@ -374,7 +374,7 @@ test('shutdown failure fails a passing suite and preserves an earlier failure', 
 test('interrupting a suite forwards the signal and runs network cleanup', { timeout: 10000 }, async t => {
   const { root, cwd, env, records } = fixture(t);
   writeFileSync(join(root, 'tests/multi/deployment.sh'), 'echo ready\nexec sleep 30\n');
-  const child = spawn(join(root, 'eez'), ['test', 'multi'], { cwd, env, stdio: ['ignore', 'pipe', 'ignore'] });
+  const child = spawn(join(root, 'aztec-eez'), ['test', 'multi'], { cwd, env, stdio: ['ignore', 'pipe', 'ignore'] });
   t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM'); });
   const exited = once(child, 'exit');
   const [message] = await once(child.stdout, 'data');

@@ -47,15 +47,16 @@ for _ in {1..600}; do
 done
 if [[ ! -s "$run_dir/active/network.json" ]]; then echo 'Node has not reached readiness; see network.log' >&2; exit 1; fi
 node --input-type=module -e '
+  import { cliName } from "./src/cli-name.ts";
   import { read } from "./src/state.ts";
   import { CUSTOM_PROTOCOL_VERSION } from "./src/limits.ts";
   const n = read("network");
   const configured = process.env.EEZ_PROVER_BROKERS?.split(",") ?? [];
   if (JSON.stringify(configured) !== JSON.stringify(n.proofBrokers ?? [])) {
-    throw Error("Prover brokers changed. Run ./eez down before restarting.");
+    throw Error(`Prover brokers changed. Run ${cliName} down before restarting.`);
   }
   if (n.customProtocolVersion !== CUSTOM_PROTOCOL_VERSION || n.proofMode !== (process.env.EEZ_PROOF_MODE ?? "mock")) {
-    throw Error("Incompatible active network or proof mode. Run ./eez down before restarting.");
+    throw Error(`Incompatible active network or proof mode. Run ${cliName} down before restarting.`);
   }
 '
 exec 8>"$run_dir/operation.lock"

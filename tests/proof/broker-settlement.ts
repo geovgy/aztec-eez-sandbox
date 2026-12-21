@@ -1,5 +1,6 @@
 // Use real broker RPCs, v6 circuit simulation and the private builder.
 // Return the deployment result for a different checkpoint deliberately.
+import { cliName } from '../../src/cli-name.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -20,7 +21,7 @@ import { has, read } from '../../src/state.ts';
 import { checkRejectedApplication, checkRejectedDeployment, verifyTiming } from './measure.ts';
 
 if (!process.env.EEZ_RUN_DIR || has('network') || !['simulate', 'native'].includes(process.env.EEZ_PROOF_MODE ?? '')) {
-  throw Error('Run ./eez test prover-broker');
+  throw Error(`Run ${cliName} test prover-broker`);
 }
 const shared = new TestCircuitProver();
 const worker = new TestCircuitProver();

@@ -1,3 +1,4 @@
+import { cliName } from './cli-name.ts';
 import { execFileSync } from 'node:child_process';
 import { getAddress, isAddress, type Hex } from 'viem';
 import { noirCalldata } from './aztec-discovery.ts';
@@ -32,7 +33,7 @@ function namedCall(direction: CustomRequest['direction'], row: NamedRow): Custom
   const { name, remote, isStatic } = row;
   const extra = row.extra === undefined ? undefined : hexBytes(row.extra, 'extra');
   const key = pairKey(name);
-  if (!has(key)) throw Error(`Unknown pair "${name}". Run ./eez register ${name} NOIR_ADDRESS EVM_ADDRESS first`);
+  if (!has(key)) throw Error(`Unknown pair "${name}". Run ${cliName} register ${name} NOIR_ADDRESS EVM_ADDRESS first`);
   const { noirApp, evmApp, proxy } = read(key);
   const data = calldata(remote[0], remote.slice(1));
   const callback = row.callback && calldata(

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { cliName } from './src/cli-name.ts';
 import { resolve } from 'node:path';
 import {
   addressArg, idArg, namedArgs, poolSuites, requestArgs, rollupCount, singleOption, testArgs, UsageError,
@@ -9,55 +10,55 @@ import * as sandbox from './src/sandbox.ts';
 const help = `Aztec EEZ Sandbox
 
 Setup and local network
-  ./eez bootstrap                 Install or reuse Aztec 6.0.0 and fetch dependencies
-  ./eez build                     Compile contracts and generate TypeScript ABIs
-  ./eez typecheck                 Build and check TypeScript
-  ./eez network up [--rollups N]  Start or reuse Aztec and Anvil with base contracts
-  ./eez up [--rollups N]          Also enable EEZ on each of 1–14 Aztec nodes
-  ./eez multi-up [--rollups N]    Start two nodes on one Anvil (or set EEZ_ROLLUPS)
-  ./eez down                      Stop the local network
+  ${cliName} bootstrap                Install or reuse Aztec 6.0.0 and fetch dependencies
+  ${cliName} build                    Compile contracts and generate TypeScript ABIs
+  ${cliName} typecheck                Build and check TypeScript
+  ${cliName} network up [--rollups N] Start or reuse Aztec and Anvil with base contracts
+  ${cliName} up [--rollups N]         Also enable EEZ on each of 1–14 Aztec nodes
+  ${cliName} multi-up [--rollups N]   Start two nodes on one Anvil (or set EEZ_ROLLUPS)
+  ${cliName} down                     Stop the local network
 
 Deployments and demos (start or reuse EEZ automatically)
-  ./eez deploy [--app PATH]       Deploy a fresh pair (default: examples/starter)
-  ./eez build pricebook           Start EEZ and compile the price books
-  ./eez deploy pricebook          Deploy price books and save the name "books"
-  ./eez demo counter|pricebook|swap
+  ${cliName} deploy [--app PATH]      Deploy a fresh pair (default: examples/starter)
+  ${cliName} build pricebook          Start EEZ and compile the price books
+  ${cliName} deploy pricebook         Deploy price books and save the name "books"
+  ${cliName} demo counter|pricebook|swap
 
 Calls on a running network
-  ./eez register REMOTE_ADDRESS
-  ./eez compose [--chain ethereum|aztec] [--sender ADDRESS] [--id ID] TARGET 'fn(types)' [ARGS...]
-  ./eez compose [--chain ethereum|aztec] [--sender ADDRESS] [--id ID] TARGET 0xCALLDATA
-  ./eez compose --file REQUEST.json [--sender ADDRESS]
-  ./eez recover ID                Look up a mined receipt
+  ${cliName} register REMOTE_ADDRESS
+  ${cliName} compose [--chain ethereum|aztec] [--sender ADDRESS] [--id ID] TARGET 'fn(types)' [ARGS...]
+  ${cliName} compose [--chain ethereum|aztec] [--sender ADDRESS] [--id ID] TARGET 0xCALLDATA
+  ${cliName} compose --file REQUEST.json [--sender ADDRESS]
+  ${cliName} recover ID               Look up a mined receipt
 
 Explicit routes
-  ./eez register --file PAIR.json
-  ./eez register NAME NOIR_ADDRESS EVM_ADDRESS
-  ./eez simulate --file REQUEST.json [--sender ADDRESS]
-  ./eez call REQUEST.json
-  ./eez to-ethereum [--id ID] [--static] [--extra HEX] NAME 'fn(types)' [ARGS...]
-  ./eez to-aztec [--id ID] [--static] NAME 'fn(types)' [ARGS...] --callback 'fn(types)' [ARGS...]
+  ${cliName} register --file PAIR.json
+  ${cliName} register NAME NOIR_ADDRESS EVM_ADDRESS
+  ${cliName} simulate --file REQUEST.json [--sender ADDRESS]
+  ${cliName} call REQUEST.json
+  ${cliName} to-ethereum [--id ID] [--static] [--extra HEX] NAME 'fn(types)' [ARGS...]
+  ${cliName} to-aztec [--id ID] [--static] NAME 'fn(types)' [ARGS...] --callback 'fn(types)' [ARGS...]
 
 Tests (run one or more suites in order)
-  ./eez test SUITE [SUITE...]
-  ./eez test e2e call-tree routes
-  ./eez test reference            Run the pinned baseline without starting Aztec
-  ./eez test parity               Check delivery gas, encoding limits and rollback
-  ./eez test multi                Test two rollups, deployment recovery and replay
-  ./eez test multi-many           Test three or more rollups and subsets
-  ./eez test multi-sim            Simulate both provers and test expiry
-  ./eez test batch                Check batch lifecycle and proof thresholds
-  ./eez test proof                Verify the pinned Aztec epoch proof on Anvil
-  ./eez test circuits             Exercise live circuit inputs and deadlines
+  ${cliName} test SUITE [SUITE...]
+  ${cliName} test e2e call-tree routes
+  ${cliName} test reference           Run the pinned baseline without starting Aztec
+  ${cliName} test parity              Check delivery gas, encoding limits and rollback
+  ${cliName} test multi               Test two rollups, deployment recovery and replay
+  ${cliName} test multi-many          Test three or more rollups and subsets
+  ${cliName} test multi-sim           Simulate both provers and test expiry
+  ${cliName} test batch               Check batch lifecycle and proof thresholds
+  ${cliName} test proof               Verify the pinned Aztec epoch proof on Anvil
+  ${cliName} test circuits            Exercise live circuit inputs and deadlines
 
 Provers (native proving requires Linux and the pinned AVM tools)
-  ./eez test native-workers       Interrupt and restart a native worker
-  ./eez test native-timing        Measure native proof preparation and inclusion
-  ./eez test native               Generate and verify fresh proofs
-  ./eez test native-joint         Prove one nested call across two rollups
-  ./eez prover-broker             Serve a loopback broker (native by default)
-  ./eez test prover-broker        Test broker cancellation and settlement
-  ./eez test prover-pool [--suite NAME]
+  ${cliName} test native-workers      Interrupt and restart a native worker
+  ${cliName} test native-timing       Measure native proof preparation and inclusion
+  ${cliName} test native              Generate and verify fresh proofs
+  ${cliName} test native-joint        Prove one nested call across two rollups
+  ${cliName} prover-broker            Serve a loopback broker (native by default)
+  ${cliName} test prover-broker       Test broker cancellation and settlement
+  ${cliName} test prover-pool [--suite NAME]
                                   Run one broker per rollup (default suite is native-timing)
                                   Choose from ${poolSuites.join(', ')}
 
@@ -66,9 +67,9 @@ Register a remote contract once to get its proxy on the calling chain.
 Compose takes the application's outer call and discovers its proxy calls in order.
 --chain selects where TARGET executes. For a pair name it selects that side of the pair.
 Without --chain, a 20-byte address or a name starts on Ethereum and a 32-byte address starts on Aztec.
-  ./eez deploy pricebook
-  ./eez compose --chain ethereum books 'buy(uint256,uint256)' 7 21
-  ./eez compose --chain aztec books 'buy_on_ethereum(Field)' 400
+  ${cliName} deploy pricebook
+  ${cliName} compose --chain ethereum books 'buy(uint256,uint256)' 7 21
+  ${cliName} compose --chain aztec books 'buy_on_ethereum(Field)' 400
 For a multicall, pass the outer contract's multicall method and arguments once.
 A request file accepts origin, to, data and optional chain and id for one call.
 For a batch, use origin, calls (each with chain, to and data), and optional id.
@@ -112,13 +113,13 @@ const commands = {
   'prover-broker': withoutArgs(proverBroker),
   down: withoutArgs(sandbox.down),
   network(args) {
-    if (args[0] !== 'up') throw new UsageError('Expected ./eez network up [--rollups N]');
+    if (args[0] !== 'up') throw new UsageError(`Expected ${cliName} network up [--rollups N]`);
     return startup(args.slice(1)).network();
   },
   build(args) {
     if (!args.length) return sandbox.build();
     if (args.length === 1 && args[0] === 'pricebook') return sandbox.pricebook();
-    throw new UsageError('Expected ./eez build [pricebook]');
+    throw new UsageError(`Expected ${cliName} build [pricebook]`);
   },
   deploy(args) {
     if (!args.length) return sandbox.deploy();
@@ -127,7 +128,7 @@ const commands = {
   },
   demo(args) {
     if (args.length !== 1 || !Object.hasOwn(sandbox.demos, args[0])) {
-      throw new UsageError('Expected ./eez demo counter|pricebook|swap');
+      throw new UsageError(`Expected ${cliName} demo counter|pricebook|swap`);
     }
     return sandbox.demos[args[0]]();
   },
@@ -143,18 +144,18 @@ const commands = {
     }
     if (args.length === 1) return sandbox.call('register-proxy', [addressArg(first)]);
     if (args.length !== 3 || !first || first.startsWith('-')) {
-      throw new UsageError('Expected ./eez register REMOTE_ADDRESS, --file PAIR.json or NAME NOIR_ADDRESS EVM_ADDRESS');
+      throw new UsageError(`Expected ${cliName} register REMOTE_ADDRESS, --file PAIR.json or NAME NOIR_ADDRESS EVM_ADDRESS`);
     }
     addressArg(args[1], 32);
     addressArg(args[2], 20);
     return sandbox.call('register', args);
   },
   call(args) {
-    if (args.length !== 1 || !args[0] || args[0].startsWith('--')) throw new UsageError('Expected ./eez call REQUEST.json');
+    if (args.length !== 1 || !args[0] || args[0].startsWith('--')) throw new UsageError(`Expected ${cliName} call REQUEST.json`);
     return sandbox.call('call', [resolve(args[0])]);
   },
   recover(args) {
-    if (args.length !== 1) throw new UsageError('Expected ./eez recover ID');
+    if (args.length !== 1) throw new UsageError(`Expected ${cliName} recover ID`);
     return sandbox.call('recover', [idArg(args[0])]);
   },
   compose: callCommand('compose', requestArgs),
@@ -166,7 +167,7 @@ const commands = {
 export async function run([command, ...args]) {
   try {
     if (!command || ['help', '-h', '--help'].includes(command)) {
-      if (args.length) throw new UsageError('Expected ./eez --help');
+      if (args.length) throw new UsageError(`Expected ${cliName} --help`);
       return console.log(help);
     }
     if (!Object.hasOwn(commands, command)) throw new UsageError('Unknown command: ' + command);
@@ -179,7 +180,7 @@ export async function run([command, ...args]) {
       return;
     }
     console.error(error.message);
-    if (error instanceof UsageError) console.error('Run ./eez --help for usage.');
+    if (error instanceof UsageError) console.error(`Run ${cliName} --help for usage.`);
     process.exitCode = error instanceof UsageError ? 2 : 1;
   }
 }

@@ -1,4 +1,5 @@
 // Test orchestration must also load before bootstrap, without the Aztec SDK.
+import { cliName } from './cli-name.ts';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -106,7 +107,7 @@ const proverTools = once(async () => {
 
 export async function proverBroker() {
   const mode = process.env.EEZ_PROOF_MODE ?? 'native';
-  if (mode !== 'native' && mode !== 'simulate') throw Error('Set EEZ_PROOF_MODE to native or simulate for ./eez prover-broker');
+  if (mode !== 'native' && mode !== 'simulate') throw Error(`Set EEZ_PROOF_MODE to native or simulate for ${cliName} prover-broker`);
   await build();
   if (mode === 'native') await proverTools();
   const env = { ...isolated, ...(mode === 'native' ? native : {}), EEZ_STATE: temporary('broker') };

@@ -1,5 +1,6 @@
 // Replay the entire joint block on an isolated fork of its parent.
 // The live archivers stay on the original Anvil.
+import { cliName } from '../../src/cli-name.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -13,7 +14,7 @@ import { SLOT_MS, publicationTiming, type ProofClock } from '../../src/proof-tim
 import { has, read, save } from '../../src/state.ts';
 import { rejectChangedProof } from './proofs.ts';
 
-if (!process.env.EEZ_STATE || has('network')) throw Error('Run ./eez test multi');
+if (!process.env.EEZ_STATE || has('network')) throw Error(`Run ${cliName} test multi`);
 const input: {
   l1: string; parent: string; parentHash: Hex; timestamp: string;
   id: Hex; joint: Address; commitment: Hex; hashes: Hex[]; raw: TransactionSerialized[]; clocks: ProofClock[];

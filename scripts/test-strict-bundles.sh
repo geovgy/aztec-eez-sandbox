@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after ./eez demo counter on a version 7 sandbox.
+# Run after ./aztec-eez demo counter on a version 7 sandbox.
 set -euo pipefail
 export LOG_LEVEL=silent
 active="${EEZ_RUN_DIR:-.state}/active"
@@ -29,7 +29,7 @@ console.log(deployed.contractAddress);
 JS
 )
 
-receipt=$(./eez compose --sender "$sender" "$target" 'incrementAztec()')
+receipt=$(./aztec-eez compose --sender "$sender" "$target" 'incrementAztec()')
 jq -e '.status == "settled" and .aztecTx and .applicationTx' <<<"$receipt" >/dev/null
 post=$("$cast" rpc --rpc-url "$rpc" eth_getTransactionByHash "$(jq -er .ethereumTx <<<"$receipt")")
 application=$("$cast" rpc --rpc-url "$rpc" eth_getTransactionByHash "$(jq -er .applicationTx <<<"$receipt")")
@@ -40,7 +40,7 @@ jq -e --arg sender "$sender" --arg publisher "$publisher" --argjson post "$post"
 # Lose the journal and recover both transaction hashes without re-executing.
 mkdir "$tmp/clean"
 cp "$active/network.json" "$active/deployment.json" "$tmp/clean/"
-EEZ_STATE="$tmp/clean" ./eez compose --sender "$sender" --id "$(jq -er .id <<<"$receipt")" "$target" 'incrementAztec()' |
+EEZ_STATE="$tmp/clean" ./aztec-eez compose --sender "$sender" --id "$(jq -er .id <<<"$receipt")" "$target" 'incrementAztec()' |
   jq -e --argjson original "$receipt" '. == $original' >/dev/null
 
 checkpoint() { "$cast" call --rpc-url "$rpc" "$native" 'getPendingCheckpointNumber()(uint256)'; }
@@ -53,7 +53,7 @@ sender_balance=$("$cast" balance --rpc-url "$rpc" "$sender")
 next=$("$cast" block-number --rpc-url "$rpc")
 id=0x00000000000000000000000000000000000000000000000000000000000045e2
 # Discovery sees the current block; the actual user tx reverts after the proxy in the next block.
-if rejected=$(./eez compose --sender "$sender" --id "$id" "$target" 'incrementAztecBefore(uint256)' "$next"); then exit 1; fi
+if rejected=$(./aztec-eez compose --sender "$sender" --id "$id" "$target" 'incrementAztecBefore(uint256)' "$next"); then exit 1; fi
 jq -e '.status == "reverted" and (.reason | contains("Strict L1 bundle rejected"))' <<<"$rejected" >/dev/null
 [[ $(checkpoint) == "$before" && $(stored) == "$value" && $("$cast" nonce --rpc-url "$rpc" "$sender") == "$nonce" ]]
 [[ $("$cast" nonce --rpc-url "$rpc" "$publisher") == "$publisher_nonce" ]]
@@ -62,6 +62,6 @@ settlement=$(jq -er .settlement "$active/deployment.json")
 [[ $("$cast" call --rpc-url "$rpc" "$settlement" 'completed(bytes32)(bool)' "$id") == false ]]
 
 # A subsequent successful call advances Aztec by exactly one, not two.
-./eez compose --sender "$sender" "$target" 'incrementAztec()' | jq -e '.status == "settled"' >/dev/null
+./aztec-eez compose --sender "$sender" "$target" 'incrementAztec()' | jq -e '.status == "settled"' >/dev/null
 [[ $(stored) == "$((value + 1))" ]]
 echo 'PASS strict bundles preserve the original sender and roll back late reverts on both chains'

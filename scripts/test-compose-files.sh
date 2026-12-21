@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after ./eez demo counter on a version 5 sandbox.
+# Run after ./aztec-eez demo counter on a version 5 sandbox.
 set -euo pipefail
 export LOG_LEVEL=silent
 active="${EEZ_RUN_DIR:-.state}/active"
@@ -21,7 +21,7 @@ evm_value() { "$cast" call --rpc-url "$rpc" "$evm" 'value()(uint32)'; }
 single() {
   jq -n --arg origin "$1" --arg chain "$2" --arg to "$3" --arg data "$increment" \
     '{$origin, $chain, $to, $data}' > "$request"
-  ./eez compose --file "$request"
+  ./aztec-eez compose --file "$request"
 }
 
 # Single cross-chain calls take the destination's native address in either direction.
@@ -38,14 +38,14 @@ jq -n --arg app "$app" --arg evm "$evm" --arg data "$increment" '
   {origin: "ethereum", calls: [
     {chain: "aztec", to: $app, $data}, {chain: "ethereum", to: $evm, $data}, {chain: "aztec", to: $app, $data}
   ]}' > "$request"
-inbound=$(./eez compose --file "$request")
+inbound=$(./aztec-eez compose --file "$request")
 jq -e --arg first "$(word "$((noir_before + 1))")" --arg second "$(word "$((noir_before + 2))")" \
   '.status == "settled" and .results == [$first, $second]' <<<"$inbound" >/dev/null
 [[ $(evm_value) == "$((before + 1))" ]]
 
 # A local failure must not commit a preceding remote write.
 jq '.calls[1].data = "0xffffffff"' "$request" > "$tmp/revert-ethereum.json"
-if ./eez compose --file "$tmp/revert-ethereum.json"; then exit 1; fi
+if ./aztec-eez compose --file "$tmp/revert-ethereum.json"; then exit 1; fi
 after_revert=$(single ethereum aztec "$app")
 jq -e --arg next "$(word "$((noir_before + 3))")" '.status == "settled" and .results == [$next]' \
   <<<"$after_revert" >/dev/null
@@ -54,7 +54,7 @@ jq -e --arg next "$(word "$((noir_before + 3))")" '.status == "settled" and .res
 before=$(evm_value)
 jq -n --arg app "$app" --arg evm "$evm" --arg data "$increment" --arg native "$native" '
   {origin: "aztec", calls: [{chain: "ethereum", to: $evm, $data}, {chain: "aztec", to: $app, data: $native}]}' > "$request"
-outbound=$(./eez compose --file "$request")
+outbound=$(./aztec-eez compose --file "$request")
 jq -e --arg first "$(word "$((before + 1))")" --arg second "$(word "$((before + 2))")" \
   '.status == "settled" and .results == [$first, $second]' <<<"$outbound" >/dev/null
 [[ $(evm_value) == "$((before + 2))" ]]
@@ -63,15 +63,15 @@ jq -e --arg first "$(word "$((before + 1))")" --arg second "$(word "$((before + 
 jq --arg id "$(jq -er .id <<<"$outbound")" '. + {$id}' "$request" > "$tmp/retry.json"
 mkdir "$tmp/clean"
 cp "$active/network.json" "$active/deployment.json" "$tmp/clean/"
-EEZ_STATE="$tmp/clean" ./eez compose --file "$tmp/retry.json" |
+EEZ_STATE="$tmp/clean" ./aztec-eez compose --file "$tmp/retry.json" |
   jq -e --argjson original "$outbound" '. == $original' >/dev/null
 
 before=$(evm_value)
 jq '.calls[1].data = "0xffffffff"' "$request" > "$tmp/revert.json"
-if ./eez compose --file "$tmp/revert.json"; then exit 1; fi
+if ./aztec-eez compose --file "$tmp/revert.json"; then exit 1; fi
 [[ $(evm_value) == "$before" ]]
 
 jq '.calls[0].to = "0x1111111111111111111111111111111111111111"' "$request" > "$tmp/unregistered.json"
-if error=$(./eez compose --file "$tmp/unregistered.json" 2>&1); then exit 1; fi
-[[ "$error" == *'No Aztec proxy for'*'./eez register'* ]]
+if error=$(./aztec-eez compose --file "$tmp/unregistered.json" 2>&1); then exit 1; fi
+[[ "$error" == *'No Aztec proxy for'*'./aztec-eez register'* ]]
 echo 'PASS native-address singles, ordered mixed batches, recovery, rollback and missing proxy'

@@ -1,5 +1,6 @@
 // Request identity for retries whose intent file is missing. Read the inputs of
 // the settlement that actually mined, including calls inside the native publisher's multicall.
+import { cliName } from './cli-name.ts';
 import { decodeFunctionData, encodeAbiParameters, keccak256, multicall3Abi, padHex, parseEventLogs, toFunctionSelector, type Hex, type TransactionReceipt } from 'viem';
 import { Tx, TxHash } from '@aztec-labs/stdlib/tx';
 import { computeCalldataHash } from '@aztec-labs/stdlib/hash';
@@ -95,7 +96,7 @@ async function checkLegacyExtras(az: Pick<AztecSession, 'node'>, id: Hex, aztecT
   const raw = has('submitted-' + id) && read('submitted-' + id).raw;
   const tx = raw ? Tx.fromBuffer(Buffer.from(raw, 'hex')) : await az.node.getTxByHash(hash);
   if (!tx || !tx.getTxHash().equals(hash) || !await tx.validateTxHash()) {
-    throw Error('Cannot verify the original Aztec arguments for this older settlement. Recover its receipt with ./eez recover ' + id);
+    throw Error(`Cannot verify the original Aztec arguments for this older settlement. Recover its receipt with ${cliName} recover ${id}`);
   }
   const starts = tx.getPublicCallRequestsWithCalldata().filter(c => c.calldata.length === 56 && c.calldata[1].toBigInt() === BigInt(id));
   if (starts.length !== calls.length) throw Error('Original Aztec router calls are missing');

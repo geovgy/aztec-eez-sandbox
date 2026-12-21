@@ -1,3 +1,4 @@
+import { cliName } from './cli-name.ts';
 import { readFileSync } from 'node:fs';
 import { requestArgs } from './cli-args.ts';
 import { composeAztec, registerEthereumProxy } from './aztec-discovery.ts';
@@ -27,12 +28,12 @@ async function main([action, ...args]: string[]) {
   } else if ((action === 'register' || action === 'call') && args.length === 1) {
     input = JSON.parse(readFileSync(args[0], 'utf8'));
     if (action === 'call' && input && typeof input === 'object' && ('to' in input || 'origin' in input)) {
-      throw Error('Use ./eez compose --file REQUEST.json for an outer call');
+      throw Error(`Use ${cliName} compose --file REQUEST.json for an outer call`);
     }
   } else if (action === 'to-aztec' || action === 'to-ethereum') {
     input = callFromArgs(action, args);
   } else if (!(action === 'up' && args.length === 0) && !(action === 'register' && args.length === 3) && !proxyOnly) {
-    throw Error('See ./eez --help for available commands');
+    throw Error(`See ${cliName} --help for available commands`);
   }
 
   const az = await aztec();
@@ -49,7 +50,7 @@ async function main([action, ...args]: string[]) {
       result = fileRequest ? await composeFile(az, fileRequest)
         : isAddress(input.to) ? await compose(az, input, input.id, input.sender) : await composeAztec(az, input.to, input.data, input.id, input.sender);
     } else if (action === 'register') {
-      if (!has('custom')) throw Error('Run ./eez up on this network first');
+      if (!has('custom')) throw Error(`Run ${cliName} up on this network first`);
       result = args.length === 3
         ? await registerNamedPair(az, args[0], args[1], args[2])
         : await registerPair(az, input.noirApp, input.evmApp);
