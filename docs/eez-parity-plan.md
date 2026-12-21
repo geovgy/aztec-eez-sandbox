@@ -18,19 +18,19 @@ The original priorities are listed below. The [P0 conformance baseline](#conform
 
 | Area | Runnable checks and scope |
 |---|---|
-| Shared conformance | `./eez test reference` runs the pinned EVM reference. `./eez test parity` compares four equivalent rollback and revert fixtures with mined Ethereum/Aztec requests. |
-| P1 | `./eez test parity` and `./eez test routes` exercise delivery limits in both VMs, the static candidate scan, gas-sensitive outcomes and the high-gas workload. [Gas settings](../README.md#delivery-gas) |
-| P2 | `./eez demo swap` checks runtime asset registration, swaps in both directions on overlapping pairs, token supplies, backing, per-owner authorization, caught rollback, replay, recipient validation, third-party redemption and surplus collateral. [Token flows](../README.md#swap-private-aztec-tokens-on-anvil) |
-| P3 | `./eez test multi multi-many batch` runs groups of two and three Aztec nodes, checks both origins, participant subsets, caught failures and retries, recovers the signed joint block after builder crashes and exercises the general EEZ and EEZL2 lifecycle on Anvil. [Joint calls](../README.md#multiple-aztec-rollups-on-one-l1) · [Batch API](../src/batch.ts) |
-| P4 | `./eez test batch proof circuits prover-broker multi-sim` checks independent proof subsets, a real pinned Honk proof, simulated live checkpoints, stale broker responses and expiry during joint proving. `./eez test native-timing` measures one native EEZ call. `./eez test native` and `./eez test native-joint` exercise the longer native suites. [Verification domains, timing and trust assumptions](proof-backed-settlement.md) |
+| Shared conformance | `./aztec-eez test reference` runs the pinned EVM reference. `./aztec-eez test parity` compares four equivalent rollback and revert fixtures with mined Ethereum/Aztec requests. |
+| P1 | `./aztec-eez test parity` and `./aztec-eez test routes` exercise delivery limits in both VMs, the static candidate scan, gas-sensitive outcomes and the high-gas workload. [Gas settings](../README.md#delivery-gas) |
+| P2 | `./aztec-eez demo swap` checks runtime asset registration, swaps in both directions on overlapping pairs, token supplies, backing, per-owner authorization, caught rollback, replay, recipient validation, third-party redemption and surplus collateral. [Token flows](../README.md#swap-private-aztec-tokens-on-anvil) |
+| P3 | `./aztec-eez test multi multi-many batch` runs groups of two and three Aztec nodes, checks both origins, participant subsets, caught failures and retries, recovers the signed joint block after builder crashes and exercises the general EEZ and EEZL2 lifecycle on Anvil. [Joint calls](../README.md#multiple-aztec-rollups-on-one-l1) · [Batch API](../src/batch.ts) |
+| P4 | `./aztec-eez test batch proof circuits prover-broker multi-sim` checks independent proof subsets, a real pinned Honk proof, simulated live checkpoints, stale broker responses and expiry during joint proving. `./aztec-eez test native-timing` measures one native EEZ call. `./aztec-eez test native` and `./aztec-eez test native-joint` exercise the longer native suites. [Verification domains, timing and trust assumptions](proof-backed-settlement.md) |
 
 ## Conformance baseline
 
-Use the same [EEZ revision `f1535a3`](https://github.com/eez-association/eez-core-protocol/commit/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581) for the sandbox and the reference. When upgrading, update the submodule and [Foundry lock](../foundry.lock) together. Restart any older sandbox with `./eez down` before testing so you deploy the new registry.
+Use the same [EEZ revision `f1535a3`](https://github.com/eez-association/eez-core-protocol/commit/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581) for the sandbox and the reference. When upgrading, update the submodule and [Foundry lock](../foundry.lock) together. Restart any older sandbox with `./aztec-eez down` before testing so you deploy the new registry.
 
-Run `./eez test reference` for 27 upstream unit tests and 15 [upstream scenarios](../lib/eez-core-protocol/script/e2e/scenarios) on two Anvil chains. The [runner](../scripts/reference.sh) checks the revision and requires all 4 L1 expressiveness tests, 7 L2 expressiveness tests, 16 pooled ETH tests and every selected scenario to pass. A missing or renamed suite, a changed test count or a skipped test fails the run. Review those counts when updating the pin.
+Run `./aztec-eez test reference` for 27 upstream unit tests and 15 [upstream scenarios](../lib/eez-core-protocol/script/e2e/scenarios) on two Anvil chains. The [runner](../scripts/reference.sh) checks the revision and requires all 4 L1 expressiveness tests, 7 L2 expressiveness tests, 16 pooled ETH tests and every selected scenario to pass. A missing or renamed suite, a changed test count or a skipped test fails the run. Review those counts when updating the pin.
 
-Run `./eez demo counter` and `./eez test e2e call-tree routes` for the Ethereum/Aztec side, then `./eez down`. A reference pass alone says nothing about Aztec support. [The conformance driver](../tests/parity/test.ts) sends real Aztec transactions to the upstream Ethereum actor. [The comparison contracts](../test/ReferenceChecks.sol) import the upstream scenario builders and compare the full encoded L1 entries, including caller roles, order, calldata, amounts, success, return or revert data, rollback spans and rolling hashes. Only the scenario’s two root labels are substituted for this comparison. Independently, the driver checks the registry roots against the actual parent and new Aztec archives, actor state and balances. The remaining examples use their own application-specific assertions.
+Run `./aztec-eez demo counter` and `./aztec-eez test e2e call-tree routes` for the Ethereum/Aztec side, then `./aztec-eez down`. A reference pass alone says nothing about Aztec support. [The conformance driver](../tests/parity/test.ts) sends real Aztec transactions to the upstream Ethereum actor. [The comparison contracts](../test/ReferenceChecks.sol) import the upstream scenario builders and compare the full encoded L1 entries, including caller roles, order, calldata, amounts, success, return or revert data, rollback spans and rolling hashes. Only the scenario’s two root labels are substituted for this comparison. Independently, the driver checks the registry roots against the actual parent and new Aztec archives, actor state and balances. The remaining examples use their own application-specific assertions.
 
 | Reference scenario | Sandbox coverage | What to compare |
 |---|---|---|
@@ -67,7 +67,7 @@ Verify zero and nonzero caps, shortages, and a static lookup whose candidate sca
 
 The [wire test](../tests/parity/test.ts) uses the pinned [Bridge](../lib/eez-core-protocol/src/periphery/Bridge.sol) and a [Noir counterpart](../tests/parity/noir/src/main.nr). It locks ERC-20 funds, credits a wrapped balance and releases the original funds on redemption. Both directions pass the original 384-byte `receiveTokens` arguments.
 
-[`./eez demo swap`](../README.md#swap-private-aztec-tokens-on-anvil) combines an Aztec token burn, an Ethereum ERC-20 swap and an Aztec mint in one settlement. It also swaps on Ethereum before crediting an Aztec recipient. The vault deployer registers assets and pools at runtime. Each Aztec swap burns and credits the calling account. The driver checks two owners with the same burn nonce, including rejection of a stale quote and retry with the original authorization. Shielding and unshielding happen separately.
+[`./aztec-eez demo swap`](../README.md#swap-private-aztec-tokens-on-anvil) combines an Aztec token burn, an Ethereum ERC-20 swap and an Aztec mint in one settlement. It also swaps on Ethereum before crediting an Aztec recipient. The vault deployer registers assets and pools at runtime. Each Aztec swap burns and credits the calling account. The driver checks two owners with the same burn nonce, including rejection of a stale quote and retry with the original authorization. Shielding and unshielding happen separately.
 
 1. Generalize the [Noir swap app](../examples/swap/noir/src/main.nr) and [Ethereum vault](../contracts/examples/SwapVault.sol) to support token operations initiated from either chain. Keep EEZ call value at zero and pass token identities and amounts as application arguments.
 2. Extend the [demo checks](../examples/swap/demo.ts) to nested calls and caught rollbacks. Verify authorization, recipient balances and token supply against vault backing after settlement, rejection and retry. Replaying a settled operation must leave balances unchanged.
@@ -108,7 +108,7 @@ F17–F19 track three follow-ups from [PR #8](https://github.com/geovgy/aztec-ee
 
 No tested host met the 72-second deadline for both a fresh native deployment and an application call. With an extended window, the [fastest measured pair](proof-backed-settlement.md#measured-native-publication) took 210.370 seconds for deployment and 167.893 seconds for an Ethereum → Aztec call. The [strict run](https://github.com/geovgy/aztec-eez-sandbox/actions/runs/50410557371) expired during deployment. Both the pending and proven checkpoint numbers stayed at zero.
 
-**Follow-up.** Run `./eez test native-timing` on the intended prover hardware with `EEZ_PROOF_WINDOW_MS` unset. Confirm that both fresh checkpoints pass native verification and settle with `withinSlot` set to `true`. The deadline includes queueing, proving, inclusion and final checks.
+**Follow-up.** Run `./aztec-eez test native-timing` on the intended prover hardware with `EEZ_PROOF_WINDOW_MS` unset. Confirm that both fresh checkpoints pass native verification and settle with `withinSlot` set to `true`. The deadline includes queueing, proving, inclusion and final checks.
 
 ### F18. Cross-VM execution still relies on local attesters
 
@@ -120,13 +120,13 @@ The [native proof](proof-backed-settlement.md#verification-domains) authenticate
 
 Conformance tests target `f1535a3`. The upstream revision examined during review, `353a45e`, was [19 commits ahead of that pin](https://github.com/eez-association/eez-core-protocol/compare/f1535a3d60a249174bf0f3bd73e5b0d0fb10f581...353a45e98e82cc1d18183a6c1be0fe3346037d6a). It changed the batch interfaces and how EEZ retries matching calls.
 
-**Follow-up.** Compare batch encoding, rolling hashes and retry behavior against the proposed upgrade. Update the adapters, submodule and [Foundry lock](../foundry.lock) together. Rerun `./eez test reference parity batch multi` and document any differences from the [conformance baseline](#conformance-baseline).
+**Follow-up.** Compare batch encoding, rolling hashes and retry behavior against the proposed upgrade. Update the adapters, submodule and [Foundry lock](../foundry.lock) together. Rerun `./aztec-eez test reference parity batch multi` and document any differences from the [conformance baseline](#conformance-baseline).
 
 ## Optional ETH adapter for payable Ethereum calls
 
 Consider this adapter when a Solidity application requires native ETH. P1 through P4 can proceed without a custom ETH ledger on Aztec.
 
-At `f1535a3`, an entry can spend the participating rollups' opening balances plus ETH received during that entry. The registry subtracts value before dispatch and restores it on failure. Other rollups' balances and unassigned surplus cannot fund a call, even if the final net delta would be zero. Use the [registry implementation](../lib/eez-core-protocol/src/EEZ.sol) and [pooled ETH tests](../lib/eez-core-protocol/test/EEZPooledEther.t.sol) in `./eez test reference` for these rules. The older net-flow pseudocode in the linked specs omits the pre-dispatch check.
+At `f1535a3`, an entry can spend the participating rollups' opening balances plus ETH received during that entry. The registry subtracts value before dispatch and restores it on failure. Other rollups' balances and unassigned surplus cannot fund a call, even if the final net delta would be zero. Use the [registry implementation](../lib/eez-core-protocol/src/EEZ.sol) and [pooled ETH tests](../lib/eez-core-protocol/test/EEZPooledEther.t.sol) in `./aztec-eez test reference` for these rules. The older net-flow pseudocode in the linked specs omits the pre-dispatch check.
 
 ### Proposed Aztec design
 

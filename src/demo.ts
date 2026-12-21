@@ -1,3 +1,4 @@
+import { cliName } from './cli-name.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
@@ -51,9 +52,9 @@ try {
   assert.deepEqual(after, { ...middle, ethereumCounter: ethereumValue, aztecStored: ethereumValue });
   console.log(JSON.stringify({ direction: 'Aztec -> Ethereum', before: middle, after, receipt: outbound }, null, 2));
   console.log('Increment the Aztec counter from Ethereum');
-  console.log(`./eez compose --chain ethereum ${evmApp} 'incrementAztec()'`);
+  console.log(`${cliName} compose --chain ethereum ${evmApp} 'incrementAztec()'`);
   console.log('Increment the Ethereum counter from Aztec');
-  console.log(`./eez compose --chain aztec ${noirApp} 'increment_ethereum_and_store()'`);
+  console.log(`${cliName} compose --chain aztec ${noirApp} 'increment_ethereum_and_store()'`);
 } finally {
   await az.wallet.stop();
 }

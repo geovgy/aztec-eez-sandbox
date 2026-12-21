@@ -1,4 +1,5 @@
 // Keep this module usable before bootstrap, without the SDK or generated ABIs.
+import { cliName } from './cli-name.ts';
 import { spawn } from 'node:child_process';
 import { once as onEvent } from 'node:events';
 import { mkdirSync, statSync } from 'node:fs';
@@ -20,6 +21,7 @@ const env = {
   FORGE_BIN: forge,
   EEZ_RUN_DIR: runDir,
   EEZ_CLI_CWD: process.cwd(),
+  EEZ_CLI_NAME: cliName,
   RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS || '1',
   UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '2',
 };
@@ -164,7 +166,7 @@ export const demos = {
 export function call(action: string, args: string[]) {
   const needsRouter = action !== 'compose' && action !== 'recover';
   if (!isFile(join(state, 'deployment.json')) || (needsRouter && !isFile(join(state, 'custom.json')))) {
-    throw Error('Start the local EEZ router with ./eez up first.');
+    throw Error(`Start the local EEZ router with ${cliName} up first.`);
   }
   // Recovery takes its own L1 lock and can run inside an already locked test.
   if (action === 'recover') return run('node', ['src/recover.ts', ...args], { quiet: true });

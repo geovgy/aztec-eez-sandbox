@@ -1,5 +1,6 @@
 // Interrupt an actual bb socket job, then acquire the same worker for a
 // fresh verified proof. Check process IDs independently of SDK disposal.
+import { cliName } from '../../src/cli-name.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,7 +17,7 @@ import { serialProofJobs, withProofWindow } from '../../src/proof-window.ts';
 import { has, stateDir } from '../../src/state.ts';
 
 if (!process.env.EEZ_STATE || has('network') || process.env.EEZ_PROOF_MODE !== 'native') {
-  throw Error('Run ./eez test native-workers');
+  throw Error(`Run ${cliName} test native-workers`);
 }
 const dir = stateDir();
 const config = nativeConfig();

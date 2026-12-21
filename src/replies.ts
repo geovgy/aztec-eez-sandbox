@@ -1,3 +1,4 @@
+import { cliName } from './cli-name.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_PUBLIC_DATA_UPDATE_REQUESTS_PER_TX } from '@aztec-labs/constants';
@@ -30,7 +31,7 @@ export async function sourceRouter(az: AztecSession, create = false) {
   const known = has('source-router') ? read('source-router').router : undefined;
   const address = known ? AztecAddress.fromStringUnsafe(known) : (await deploy.getInstance()).address;
   if (!create && !known && !await az.node.getContract(address)) {
-    throw Error('Run ./eez up to deploy the Aztec EEZ router');
+    throw Error(`Run ${cliName} up to deploy the Aztec EEZ router`);
   }
   if (create && !known) {
     await ensureSetup(az, 'source', async () => !!await az.node.getContract(address),

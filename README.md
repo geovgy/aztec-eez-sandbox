@@ -15,7 +15,7 @@ If you use nvm, run `nvm install && nvm use` here to select the version in `.nvm
 
 The first build also needs Git, Bash, Python 3, and a C/C++ build toolchain including Make for native dependencies. Install any missing tools for your platform.
 
-- **macOS.** Run `xcode-select --install` if the Command Line Tools are missing. With Homebrew, run `brew install bash coreutils python jq`, then `export PATH="$(brew --prefix bash)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"` in the shell where you run `./eez`. This puts modern Bash and GNU utilities on PATH. [Aztec macOS instructions](https://docs.aztec.network/developers/getting_started_on_local_network)
+- **macOS.** Run `xcode-select --install` if the Command Line Tools are missing. With Homebrew, run `brew install bash coreutils python jq`, then `export PATH="$(brew --prefix bash)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"` in the shell where you run `./aztec-eez`. This puts modern Bash and GNU utilities on PATH. [Aztec macOS instructions](https://docs.aztec.network/developers/getting_started_on_local_network)
 - **Linux (glibc).** On Debian or Ubuntu, run `sudo apt-get update && sudo apt-get install build-essential python3 git curl ca-certificates util-linux jq`. On Fedora, use `sudo dnf install make gcc gcc-c++ python3 git curl ca-certificates util-linux jq`. The upstream reference runner and CLI tests use `jq`.
 
 The first run installs or reuses Aztec 6.0.0 (including Foundry), fetches the pinned EEZ submodule and its dependencies, builds the contracts, and starts Aztec and Anvil.
@@ -27,64 +27,79 @@ Clones share the toolchain in `${AZTEC_HOME:-$HOME/.aztec}/versions/6.0.0`. The 
 Deploy the example and submit a Solidity purchase. The application calls its registered proxy to obtain the price from Aztec.
 
 ```sh
-./eez deploy pricebook
-./eez compose --chain ethereum books 'buy(uint256,uint256)' 7 21
+./aztec-eez deploy pricebook
+./aztec-eez compose --chain ethereum books 'buy(uint256,uint256)' 7 21
 ```
 
-The receipt contains `"status": "settled"` and the ABI-encoded price of 21 in `results`. Leave the network running to try the data-dependent purchase below. Run `./eez down` when finished. The next start creates a fresh deployment.
+The receipt contains `"status": "settled"` and the ABI-encoded price of 21 in `results`. Leave the network running to try the data-dependent purchase below. Run `./aztec-eez down` when finished. The next start creates a fresh deployment.
 
-If setup stops while the nodes are running, keep the active state directory and repeat the original `./eez up` or `./eez multi-up` command with the same `EEZ_RUN_DIR`. Setup checks outstanding Aztec transactions, reuses signed Ethereum transactions and rebuilds the routing files. On a matching installation that predates the deployment journal, it can recover the original contract addresses from the first Aztec checkpoint and the subsequent Anvil transactions. `./eez test multi` interrupts registration and joint deployment, then checks that the same contracts handle new requests.
+If setup stops while the nodes are running, keep the active state directory and repeat the original `./aztec-eez up` or `./aztec-eez multi-up` command with the same `EEZ_RUN_DIR`. Setup checks outstanding Aztec transactions, reuses signed Ethereum transactions and rebuilds the routing files. On a matching installation that predates the deployment journal, it can recover the original contract addresses from the first Aztec checkpoint and the subsequent Anvil transactions. `./aztec-eez test multi` interrupts registration and joint deployment, then checks that the same contracts handle new requests.
+
+### Run `aztec-eez` from any directory
+
+Run `make install` once from the repository root. It links `~/.local/bin/aztec-eez` to this checkout. Any shell with that directory on `PATH` can use `aztec-eez` in place of `./aztec-eez`.
+
+If the installer prints a PATH hint, add `export PATH="$HOME/.local/bin:$PATH"` to your Bash or Zsh startup file and open a new terminal. In Fish, run `fish_add_path "$HOME/.local/bin"` once. To choose a different directory, use `make install PREFIX=/path/to/prefix`. The link goes in `/path/to/prefix/bin`.
+
+```sh
+aztec-eez --help
+aztec-eez up
+aztec-eez compose --file request.json
+```
+
+Keep the checkout in place. The CLI uses its sandbox and reads `request.json` from your current directory. Run `make uninstall` from the checkout to remove the link. Use the same `PREFIX` if you changed it.
 
 ## Available commands
 
-Run `./eez` or `./eez --help` for the command summary. Help works before the first build. Deployment, demo and sandbox test commands start or reuse the network automatically. Registration, composition, simulation, submission and recovery use an existing deployment. Run `./eez up` first when bringing your own contracts.
+Run `./aztec-eez` or `./aztec-eez --help` for the command summary. Help works before the first build. Deployment, demo and sandbox test commands start or reuse the network automatically. Registration, composition, simulation, submission and recovery use an existing deployment. Run `./aztec-eez up` first when bringing your own contracts.
 
 User-supplied file paths and `--app` paths are relative to the directory where you invoke the CLI. The default starter and `.state` directory live in this checkout. Set `EEZ_RUN_DIR` to use a separate network directory. Use `EEZ_STATE` to point a recovery command at a specific directory of saved metadata.
 
-Every [Make target](docs/cli-proposal.md#command-mapping) has a CLI equivalent. Existing scripts can keep using Make.
+Existing scripts can keep using the [Make targets for sandbox commands](docs/cli-proposal.md#command-mapping).
 
 | Command | What it does |
 |---|---|
-| `./eez bootstrap` | Install or reuse the toolchain and fetch the pinned dependencies. |
-| `./eez build` | Bootstrap, compile the sandbox contracts, and generate the TypeScript ABIs. |
-| `./eez network up [--rollups N]` | Start or reuse Aztec and Anvil and deploy the counter contracts. |
-| `./eez down` | Stop the local network. |
-| `./eez demo counter` | Increment a counter on each chain. |
-| `./eez build pricebook` | Start or reuse EEZ and compile the price books without deploying them. |
-| `./eez deploy pricebook` | Deploy both price books, bind their EEZ proxies and save the CLI alias `books`. |
-| `./eez register REMOTE_ADDRESS` | Get or create the local proxy for a contract on the other chain. |
-| `./eez compose --chain CHAIN TARGET 'fn(types)' [ARGS...]` | Start on `ethereum` or `aztec` and discover the application's proxy calls. |
-| `./eez demo pricebook` | Run purchases on both chains, including a purchase whose quantity depends on a remote read. |
-| `./eez demo swap` | Swap tokens on Anvil and shield the proceeds on Aztec. |
-| `./eez up [--rollups N]` | Start or reuse the network and deploy the Noir router on each Aztec node. |
-| `./eez deploy` | Start or reuse the sandbox, deploy the starter on both chains, register the pair, and write two requests. Pass `--app examples/my-app` to use your copy. |
-| `./eez register --file pair.json` | Register an explicit Noir/Solidity pair from JSON. |
-| `./eez compose --file request.json` | Submit a saved outer call or ordered batch using native addresses. |
-| `./eez simulate --file request.json` | Preview explicit routes and print return bytes and optional ABI-decoded values without submitting. |
-| `./eez call request.json` | Submit an explicit-route request, such as a starter request you have previewed. |
-| `./eez recover <operation-id>` | Look up a receipt on the running network. |
-| `./eez typecheck` | Check TypeScript against the generated contract ABIs. |
-| `./eez test e2e` | Test settlement, rollback, replay, and recovery. Expected reverts print `PASS`. |
-| `./eez test call-tree` | Test nested public calls in both directions, including read-only trees and rollback. |
-| `./eez test routes` | Check discovery and explicit routes, including rollback and receipt recovery. Generate the compatibility fixtures. |
-| `./eez test parity` | Compare rollback traces with the pinned EEZ fixtures. Check gas shortages, high-gas calls and encoding limits. |
-| `./eez multi-up` | Deploy independent Aztec nodes on one Anvil with a shared EEZ registry. The default is two nodes. |
-| `./eez test multi` | Test Ethereum and Aztec origins, direct and nested joint settlement and failure recovery on a fresh two-node network. |
-| `./eez test multi-many` | Settle three-rollup chains and two-rollup subsets. Verify failed publication, proof selection and crash recovery. |
-| `./eez test multi-sim` | Run the two-node suite with simulated circuits and expire a request while the second prover is running. |
-| `./eez test batch` | Exercise verifier subsets, lifecycle, L2 tables and builder interruption on Anvil. |
-| `./eez test proof` | Verify a pinned Aztec v6 epoch proof and an ECDSA proof in one EEZ batch. |
-| `./eez test circuits` | Evaluate the rollup circuits on fresh checkpoints with simulated proofs and test deadline rejection. |
-| `./eez test prover-broker` | Check broker cancellation, stale output rejection and a fresh settlement through separate v6 proving agents. |
-| `./eez test prover-pool --suite multi-sim` | Run the joint test through two dedicated brokers. [Native suites](docs/proof-backed-settlement.md#dedicated-prover-workers) can use the same harness. |
-| `./eez prover-broker` | Serve the [dedicated native prover](docs/proof-backed-settlement.md#dedicated-prover-workers) on loopback. |
-| `./eez test native-workers` | Cancel an active native proof, check that the worker exits, then generate and verify a fresh inbox proof. |
-| `./eez test native-timing` | Measure two fresh checkpoints on a prover host, including one Ethereum → Aztec settlement. Report proving, inclusion and total time separately. |
-| `./eez test native` | Generate fresh native proofs and verify them in the same transaction as EEZ settlement. See [requirements and timing](docs/proof-backed-settlement.md). |
-| `./eez test native-joint` | Generate both rollups’ proofs for one Aztec → Ethereum → Aztec call, reject a corrupted proof on a fork and recover the original signed block after interruptions. [Measured timing](docs/proof-backed-settlement.md#measured-native-publication) |
-| `./eez test reference` | Run the pinned EEZ accounting and call-pattern tests plus 15 EVM-only scenarios. [Compare with the sandbox tests](docs/eez-parity-plan.md#conformance-baseline). |
+| `make install` / `make uninstall` | [Add or remove the `aztec-eez` command](#run-aztec-eez-from-any-directory) for this checkout. |
+| `./aztec-eez bootstrap` | Install or reuse the toolchain and fetch the pinned dependencies. |
+| `./aztec-eez build` | Bootstrap, compile the sandbox contracts, and generate the TypeScript ABIs. |
+| `./aztec-eez network up [--rollups N]` | Start or reuse Aztec and Anvil and deploy the counter contracts. |
+| `./aztec-eez down` | Stop the local network. |
+| `./aztec-eez demo counter` | Increment a counter on each chain. |
+| `./aztec-eez build pricebook` | Start or reuse EEZ and compile the price books without deploying them. |
+| `./aztec-eez deploy pricebook` | Deploy both price books, bind their EEZ proxies and save the CLI alias `books`. |
+| `./aztec-eez register REMOTE_ADDRESS` | Get or create the local proxy for a contract on the other chain. |
+| `./aztec-eez compose --chain CHAIN TARGET 'fn(types)' [ARGS...]` | Start on `ethereum` or `aztec` and discover the application's proxy calls. |
+| `./aztec-eez demo pricebook` | Run purchases on both chains, including a purchase whose quantity depends on a remote read. |
+| `./aztec-eez demo swap` | Swap tokens on Anvil and shield the proceeds on Aztec. |
+| `./aztec-eez up [--rollups N]` | Start or reuse the network and deploy the Noir router on each Aztec node. |
+| `./aztec-eez deploy` | Start or reuse the sandbox, deploy the starter on both chains, register the pair, and write two requests. Pass `--app examples/my-app` to use your copy. |
+| `./aztec-eez register --file pair.json` | Register an explicit Noir/Solidity pair from JSON. |
+| `./aztec-eez compose --file request.json` | Submit a saved outer call or ordered batch using native addresses. |
+| `./aztec-eez simulate --file request.json` | Preview explicit routes and print return bytes and optional ABI-decoded values without submitting. |
+| `./aztec-eez call request.json` | Submit an explicit-route request, such as a starter request you have previewed. |
+| `./aztec-eez recover <operation-id>` | Look up a receipt on the running network. |
+| `./aztec-eez typecheck` | Check TypeScript against the generated contract ABIs. |
+| `./aztec-eez test e2e` | Test settlement, rollback, replay, and recovery. Expected reverts print `PASS`. |
+| `./aztec-eez test call-tree` | Test nested public calls in both directions, including read-only trees and rollback. |
+| `./aztec-eez test routes` | Check discovery and explicit routes, including rollback and receipt recovery. Generate the compatibility fixtures. |
+| `./aztec-eez test parity` | Compare rollback traces with the pinned EEZ fixtures. Check gas shortages, high-gas calls and encoding limits. |
+| `./aztec-eez multi-up` | Deploy independent Aztec nodes on one Anvil with a shared EEZ registry. The default is two nodes. |
+| `./aztec-eez test multi` | Test Ethereum and Aztec origins, direct and nested joint settlement and failure recovery on a fresh two-node network. |
+| `./aztec-eez test multi-many` | Settle three-rollup chains and two-rollup subsets. Verify failed publication, proof selection and crash recovery. |
+| `./aztec-eez test multi-sim` | Run the two-node suite with simulated circuits and expire a request while the second prover is running. |
+| `./aztec-eez test batch` | Exercise verifier subsets, lifecycle, L2 tables and builder interruption on Anvil. |
+| `./aztec-eez test proof` | Verify a pinned Aztec v6 epoch proof and an ECDSA proof in one EEZ batch. |
+| `./aztec-eez test circuits` | Evaluate the rollup circuits on fresh checkpoints with simulated proofs and test deadline rejection. |
+| `./aztec-eez test prover-broker` | Check broker cancellation, stale output rejection and a fresh settlement through separate v6 proving agents. |
+| `./aztec-eez test prover-pool --suite multi-sim` | Run the joint test through two dedicated brokers. [Native suites](docs/proof-backed-settlement.md#dedicated-prover-workers) can use the same harness. |
+| `./aztec-eez prover-broker` | Serve the [dedicated native prover](docs/proof-backed-settlement.md#dedicated-prover-workers) on loopback. |
+| `./aztec-eez test native-workers` | Cancel an active native proof, check that the worker exits, then generate and verify a fresh inbox proof. |
+| `./aztec-eez test native-timing` | Measure two fresh checkpoints on a prover host, including one Ethereum → Aztec settlement. Report proving, inclusion and total time separately. |
+| `./aztec-eez test native` | Generate fresh native proofs and verify them in the same transaction as EEZ settlement. See [requirements and timing](docs/proof-backed-settlement.md). |
+| `./aztec-eez test native-joint` | Generate both rollups’ proofs for one Aztec → Ethereum → Aztec call, reject a corrupted proof on a fork and recover the original signed block after interruptions. [Measured timing](docs/proof-backed-settlement.md#measured-native-publication) |
+| `./aztec-eez test reference` | Run the pinned EEZ accounting and call-pattern tests plus 15 EVM-only scenarios. [Compare with the sandbox tests](docs/eez-parity-plan.md#conformance-baseline). |
 
-Run suites in order with `./eez test e2e call-tree routes` to share the build and network setup. Suites that create their own networks, such as `./eez test parity multi`, use separate directories under `.state` and shut down each network after its suite. The first failing step stops the run. To test the CLI without installing Aztec, run `node --test tests/cli.test.mjs`.
+Run suites in order with `./aztec-eez test e2e call-tree routes` to share the build and network setup. Suites that create their own networks, such as `./aztec-eez test parity multi`, use separate directories under `.state` and shut down each network after its suite. The first failing step stops the run. To test the CLI without installing Aztec, run `node --test tests/cli.test.mjs`.
 
 The bundled deployers and call commands write JSON to stdout. Setup and compiler output goes to stderr. A reverted submission returns a receipt with a nonzero exit status. Command syntax errors exit with status 2.
 
@@ -96,23 +111,23 @@ For your own contracts, use their addresses directly after proxy setup. The pric
 
 ### Counter
 
-Run `./eez demo counter` to increment each counter once and verify that the caller stored the returned value. The demo prints before and after values, settlement receipts, and these commands with the actual application addresses filled in.
+Run `./aztec-eez demo counter` to increment each counter once and verify that the caller stored the returned value. The demo prints before and after values, settlement receipts, and these commands with the actual application addresses filled in.
 
 ```sh
-./eez compose --chain ethereum "$evmApp" 'incrementAztec()'              # Ethereum calls the Aztec counter
-./eez compose --chain aztec "$noirApp" 'increment_ethereum_and_store()' # Aztec calls the Ethereum counter
+./aztec-eez compose --chain ethereum "$evmApp" 'incrementAztec()'              # Ethereum calls the Aztec counter
+./aztec-eez compose --chain aztec "$noirApp" 'increment_ethereum_and_store()' # Aztec calls the Ethereum counter
 ```
 
-Running `./eez demo counter` again reuses those contracts and continues from their current values.
+Running `./aztec-eez demo counter` again reuses those contracts and continues from their current values.
 
 ### Price book
 
-Deployment stores each remote book’s proxy in the contract that calls it. `./eez deploy pricebook` saves both addresses under the name `books`. Its `buy` method takes a quantity and a ceiling. The composer discovers the call to `remoteBook.price(quantity)` when the buyer executes.
+Deployment stores each remote book’s proxy in the contract that calls it. `./aztec-eez deploy pricebook` saves both addresses under the name `books`. Its `buy` method takes a quantity and a ceiling. The composer discovers the call to `remoteBook.price(quantity)` when the buyer executes.
 
 ```sh
-./eez deploy pricebook
-./eez compose --chain ethereum books 'buy(uint256,uint256)' 7 21
-./eez compose --chain ethereum books 'buyFromLastPrice()'
+./aztec-eez deploy pricebook
+./aztec-eez compose --chain ethereum books 'buy(uint256,uint256)' 7 21
+./aztec-eez compose --chain ethereum books 'buyFromLastPrice()'
 ```
 
 Look for `"status": "settled"` on each receipt. The first contains one ABI-encoded result, 21. The second buyer method uses the same stored proxy. It reads the current price of 21, adds one, and asks the Noir book to price 22 units. The receipt contains 21 and 66, in order, under one Ethereum transaction hash.
@@ -120,15 +135,15 @@ Look for `"status": "settled"` on each receipt. The first contains one ABI-encod
 To start on Aztec, select the Noir book with the same alias. Its constructor stored the Aztec proxy for the Solidity book. Starting from the price of 66 above, it reads 66 from Solidity, orders 67 units, and stores the returned price of 335.
 
 ```sh
-./eez compose --chain aztec books 'buy_on_ethereum(Field)' 400
+./aztec-eez compose --chain aztec books 'buy_on_ethereum(Field)' 400
 ```
 
-`./eez demo pricebook` deploys fresh books, runs all three purchases above, checks that a low ceiling rejects a purchase, and retrieves the successful Aztec-origin receipt by operation ID. [Deployment script](examples/custom/deploy.ts) · [Demo assertions](examples/custom/demo.ts) · [Solidity application](contracts/examples/PriceBook.sol) · [Noir application](examples/custom/noir/src/main.nr)
+`./aztec-eez demo pricebook` deploys fresh books, runs all three purchases above, checks that a low ceiling rejects a purchase, and retrieves the successful Aztec-origin receipt by operation ID. [Deployment script](examples/custom/deploy.ts) · [Demo assertions](examples/custom/demo.ts) · [Solidity application](contracts/examples/PriceBook.sol) · [Noir application](examples/custom/noir/src/main.nr)
 
 ### Swap private Aztec tokens on Anvil
 
 ```sh
-./eez demo swap
+./aztec-eez demo swap
 ```
 
 Each run deploys a vault on Anvil and a swap app on Aztec 6.0.0. The vault deployer registers standard, exact-transfer ERC-20s and creates fee-free constant-product pools. Each registration pairs one ERC-20 with one empty Aztec token controlled by the app. The EEZ call installs the same mapping on both chains. A token can belong to several pools, and either member of a pair can be sold. Amounts use the underlying token’s smallest unit. The example assets have zero decimals.
@@ -157,8 +172,8 @@ Finally Alice and Bob both authorize a swap of 4 B with the same nonce. The driv
 The demo prints a command with the actual operation ID, app and ERC-20 addresses. Run it to retrieve the original receipt without spending again. Use `--sender` for an account other than the default wallet.
 
 ```sh
-./eez compose --chain aztec --id "$swapId" "$noirApp" 'swap(Field,Field,u128,u128)' "$ercA" "$ercB" 30 48
-./eez compose --chain aztec --sender "$bob" --id "$bobsSwapId" "$noirApp" 'swap(Field,Field,u128,u128)' "$ercB" "$ercC" 4 8
+./aztec-eez compose --chain aztec --id "$swapId" "$noirApp" 'swap(Field,Field,u128,u128)' "$ercA" "$ercB" 30 48
+./aztec-eez compose --chain aztec --sender "$bob" --id "$bobsSwapId" "$noirApp" 'swap(Field,Field,u128,u128)' "$ercB" "$ercC" 4 8
 ```
 
 ## Test your own contracts
@@ -168,37 +183,37 @@ The demo prints a command with the actual operation ID, app and ERC-20 addresses
 The starter uses explicit routes. It quotes 3 per unit on Aztec and 5 per unit on Ethereum. Run these commands in the repository root.
 
 ```sh
-./eez deploy
+./aztec-eez deploy
 pair=.state/active/latest-pair
 
-./eez simulate --file "$pair/to-aztec.json"     # price(7) returns 21
-./eez call "$pair/to-aztec.json"                 # Solidity stores the accepted price
-./eez simulate --file "$pair/to-ethereum.json"  # price(7) returns 35
-./eez call "$pair/to-ethereum.json"              # Noir stores the returned price
+./aztec-eez simulate --file "$pair/to-aztec.json"     # price(7) returns 21
+./aztec-eez call "$pair/to-aztec.json"                 # Solidity stores the accepted price
+./aztec-eez simulate --file "$pair/to-ethereum.json"  # price(7) returns 35
+./aztec-eez call "$pair/to-ethereum.json"              # Noir stores the returned price
 ```
 
-`./eez deploy` runs a Foundry script on Anvil, passes the new Solidity address to the Noir constructor, waits for its Aztec checkpoint, then registers the two addresses with EEZ. The command prints the addresses, proxy and deployment directory. That directory contains `pair.json`, the example requests and the Forge broadcast record. Each run creates a fresh pair. The `latest-pair` link points to the most recent successful deployment on this network. [Foundry script](examples/starter/Deploy.s.sol) · [Deployment configuration](examples/starter/deploy.ts)
+`./aztec-eez deploy` runs a Foundry script on Anvil, passes the new Solidity address to the Noir constructor, waits for its Aztec checkpoint, then registers the two addresses with EEZ. The command prints the addresses, proxy and deployment directory. That directory contains `pair.json`, the example requests and the Forge broadcast record. Each run creates a fresh pair. The `latest-pair` link points to the most recent successful deployment on this network. [Foundry script](examples/starter/Deploy.s.sol) · [Deployment configuration](examples/starter/deploy.ts)
 
 To try your own code, copy the starter to a sibling directory.
 
 ```sh
 cp -R examples/starter examples/my-app
 # Edit the contracts and deploy.ts before deploying your copy.
-./eez deploy --app examples/my-app
+./aztec-eez deploy --app examples/my-app
 ```
 
 Edit `Quote.sol` and `noir/src/main.nr` in your copy. In `Deploy.s.sol`, deploy your Solidity contract and return its address as the named output `address evmApp`. In `deploy.ts`, set the Forge script path, signature and arguments, the compiled Noir artifact path and constructor arguments, and the calldata for each direction you support. The request builder receives the registered proxy address for use in Solidity callbacks. [Solidity starter](examples/starter/Quote.sol) · [Noir starter](examples/starter/noir/src/main.nr)
 
 ### What a preview executes
 
-`./eez simulate` accepts the explicit-route single-call and ordered-batch JSON supported by `./eez call`. It runs the destination against current state and discards its writes. In a batch, later destination calls observe earlier writes within the simulation. The output contains `status: "simulated"`, `scope: "destination-only"`, and one row per call with the destination address, selector, static flag and raw return bytes. Add `"returns": "uint256"` or a comma-separated ABI output list on a row to include the decoded values. The starter’s decoded `uint256` values are printed as decimal strings. This field only describes the output and can also be supplied to `./eez call`.
+`./aztec-eez simulate` accepts the explicit-route single-call and ordered-batch JSON supported by `./aztec-eez call`. It runs the destination against current state and discards its writes. In a batch, later destination calls observe earlier writes within the simulation. The output contains `status: "simulated"`, `scope: "destination-only"`, and one row per call with the destination address, selector, static flag and raw return bytes. Add `"returns": "uint256"` or a comma-separated ABI output list on a row to include the decoded values. The starter’s decoded `uint256` values are printed as decimal strings. This field only describes the output and can also be supplied to `./aztec-eez call`.
 
-For an Ethereum-origin request the preview executes the Noir handler. For an Aztec-origin request it quotes the Solidity destination through the EEZ proxy on the current sandbox. Origin-side checks run during submission. For example, lowering the Solidity buyer’s ceiling to 20 still previews a Noir price of 21. Submitting that callback reverts. A preview leaves both chains and the operation journal untouched. Supplying an existing ID previews current state. Use `./eez call` or receipt recovery to retrieve a past settlement.
+For an Ethereum-origin request the preview executes the Noir handler. For an Aztec-origin request it quotes the Solidity destination through the EEZ proxy on the current sandbox. Origin-side checks run during submission. For example, lowering the Solidity buyer’s ceiling to 20 still previews a Noir price of 21. Submitting that callback reverts. A preview leaves both chains and the operation journal untouched. Supplying an existing ID previews current state. Use `./aztec-eez call` or receipt recovery to retrieve a past settlement.
 
 ### Deploy your contracts
 
 ```sh
-./eez up
+./aztec-eez up
 ```
 
 The sandbox writes the RPC URLs, settlement address and router address under `${EEZ_RUN_DIR:-.state}/active`. The deployment example reads them automatically.
@@ -216,22 +231,22 @@ The example imports both Noir interfaces in its [Nargo.toml](examples/custom/noi
 
 ### Compose an Ethereum transaction
 
-During setup, `./eez register "$noirApp"` returns the Ethereum proxy for a remote Noir contract. Store that address in the Solidity caller. For the price books, `./eez deploy pricebook` handles registration and binding, so the purchase takes only its business arguments.
+During setup, `./aztec-eez register "$noirApp"` returns the Ethereum proxy for a remote Noir contract. Store that address in the Solidity caller. For the price books, `./aztec-eez deploy pricebook` handles registration and binding, so the purchase takes only its business arguments.
 
 ```sh
-./eez compose --chain ethereum "$evmApp" 'buy(uint256,uint256)' 7 21
+./aztec-eez compose --chain ethereum "$evmApp" 'buy(uint256,uint256)' 7 21
 ```
 
-Use the method and arguments of your **outer Ethereum transaction**. Scripts can save `{ "origin": "ethereum", "to": "...", "data": "0x..." }` and submit it with `./eez compose --file request.json`. To retry the same transaction even if the price has since changed, add `"id"` to the file or pass `--id ID` before the positional target.
+Use the method and arguments of your **outer Ethereum transaction**. Scripts can save `{ "origin": "ethereum", "to": "...", "data": "0x..." }` and submit it with `./aztec-eez compose --file request.json`. To retry the same transaction even if the price has since changed, add `"id"` to the file or pass `--id ID` before the positional target.
 
-Composition requires a version 22 network. Stop an older one with `./eez down`, or set `export EEZ_RUN_DIR="$PWD/.state/v22"` before running `./eez up` and the subsequent commands. The composer runs the outer call on a disposable fork of Anvil and simulates the discovered proxy calls on Aztec. If discovery succeeds, it stages an ordered bundle on Anvil with the batch posting first and the user's signed application transaction second. The strict local builder keeps the block only if both receipts succeed and the application executes the discovered proxy calls. Otherwise it restores the Anvil snapshot and the Aztec sequencer discards any provisional checkpoint. The receipt’s `ethereumTx` identifies the posting and `applicationTx` identifies the user's call.
+Composition requires a version 22 network. Stop an older one with `./aztec-eez down`, or set `export EEZ_RUN_DIR="$PWD/.state/v22"` before running `./aztec-eez up` and the subsequent commands. The composer runs the outer call on a disposable fork of Anvil and simulates the discovered proxy calls on Aztec. If discovery succeeds, it stages an ordered bundle on Anvil with the batch posting first and the user's signed application transaction second. The strict local builder keeps the block only if both receipts succeed and the application executes the discovered proxy calls. Otherwise it restores the Anvil snapshot and the Aztec sequencer discards any provisional checkpoint. The receipt’s `ethereumTx` identifies the posting and `applicationTx` identifies the user's call.
 
 ### Compose an Aztec transaction
 
-During setup, `./eez register "$evmApp"` returns the Aztec proxy for a remote Ethereum contract. With the proxy stored in the Noir book, submit its public entry point with the purchase ceiling.
+During setup, `./aztec-eez register "$evmApp"` returns the Aztec proxy for a remote Ethereum contract. With the proxy stored in the Noir book, submit its public entry point with the purchase ceiling.
 
 ```sh
-./eez compose --chain aztec "$noirApp" 'buy_on_ethereum(Field)' 400
+./aztec-eez compose --chain aztec "$noirApp" 'buy_on_ethereum(Field)' 400
 ```
 
 The composer runs the outer Noir method in AVM simulation. Each time a registered proxy requests another result, it quotes the entire Ethereum call sequence at a pinned Anvil block. This lets a returned price determine the next call. In one signed Aztec transaction, the wallet loads the reply table, calls the application directly, and checks that the table was consumed. The application sees the wallet as `msg_sender`. The router answers its proxy calls but does not call the application. The publisher rejects a checkpoint if the bracketed calls fail or the Ethereum results do not match.
@@ -243,7 +258,7 @@ Identical static reads can return different values when their callbacks see loca
 
 This also applies inside a reentrant write. If the selected static reply reverts, the application can catch its revert data, change local state, and retry the same read. The retry checks the callback outcomes at the new state.
 
-Both directions accept an encoded outer call as `./eez compose --chain CHAIN TARGET 0xCALLDATA`. For Noir, encode the four-byte native selector followed by up to 64 serialized 32-byte fields. The TypeScript entry points are `compose(az, {to, data})` for Ethereum and `composeAztec(az, to, data)` for Aztec.
+Both directions accept an encoded outer call as `./aztec-eez compose --chain CHAIN TARGET 0xCALLDATA`. For Noir, encode the four-byte native selector followed by up to 64 serialized 32-byte fields. The TypeScript entry points are `compose(az, {to, data})` for Ethereum and `composeAztec(az, to, data)` for Aztec.
 
 To retry, include the original `--id ID`, target and calldata. If an RPC interruption leaves a static bundle's outcome unknown, use the ID in the error with the same sender and request. The builder reconciles its journal before the composer checks the mined receipts. For a mined Ethereum-origin static read, the CLI can recover the original success or revert even if the local operation journal is missing. Use a fresh ID to obtain a new quote.
 
@@ -274,7 +289,7 @@ For a batch, put one to five calls in `calls` and specify `chain`, `to`, and `da
 }
 ```
 
-Replace the placeholders with deployed addresses. Register each remote target first with `./eez register NATIVE_ADDRESS`. The CLI looks up its origin-side proxy and uses the same composer to discover the resulting calls. Use Ethereum ABI calldata for calls through an EEZ proxy in either direction. For an Aztec target reached from Ethereum, the selector and arguments must be supported by its `eez_receive` handler. Use native Noir calldata for a local Aztec row.
+Replace the placeholders with deployed addresses. Register each remote target first with `./aztec-eez register NATIVE_ADDRESS`. The CLI looks up its origin-side proxy and uses the same composer to discover the resulting calls. Use Ethereum ABI calldata for calls through an EEZ proxy in either direction. For an Aztec target reached from Ethereum, the selector and arguments must be supported by its `eez_receive` handler. Use native Noir calldata for a local Aztec row.
 
 The batch is ordered and atomic. In an Ethereum call list, Multicall3 calls each target. In an Aztec call list, the wallet calls each local target or origin-side proxy directly. Remote shorthand calls are ordinary calls, not static calls. Use an outer application call if the application itself must call the remote proxy, choose static mode, or use a remote result to decide what to call next. The receipt lists discovered EEZ results, not local return values. As with other composed transactions, at least one EEZ proxy call must occur.
 
@@ -309,25 +324,25 @@ Use a new operation ID when changing the identity mode or a budget. Identical st
 
 ### Choose the signing wallet
 
-Use `./eez compose --sender ADDRESS ...`, or `./eez compose --file request.json --sender ADDRESS`. In a JSON file, put `sender` at the top level, alongside `origin` or `calls`. Leave it out to use the sandbox defaults. The CLI uses the funded Anvil development wallets and the funded Aztec test accounts. An address outside those wallets is rejected. Do not put private keys in request files.
+Use `./aztec-eez compose --sender ADDRESS ...`, or `./aztec-eez compose --file request.json --sender ADDRESS`. In a JSON file, put `sender` at the top level, alongside `origin` or `calls`. Leave it out to use the sandbox defaults. The CLI uses the funded Anvil development wallets and the funded Aztec test accounts. An address outside those wallets is rejected. Do not put private keys in request files.
 
 - For Ethereum-origin `compose`, the selected Anvil wallet signs the application transaction and pays its gas. The publisher separately signs and pays for the batch posting. This applies to static-only calls and writes.
 - For Aztec-origin `compose`, the selected Aztec wallet calls the application, signs the transaction, and pays the L2 fee. The sequencer still signs and pays for the Ethereum publication.
-- The older explicit-route `./eez call` path still uses a settlement callback. It only supports an Ethereum sender override for static-only requests.
+- The older explicit-route `./aztec-eez call` path still uses a settlement callback. It only supports an Ethereum sender override for static-only requests.
 
-To preview an explicit-route request, use `./eez simulate --file request.json --sender ADDRESS`. The preview validates and reports the selected wallet. It only runs the destination, so it neither changes the contracts’ caller identities nor signs or charges a transaction. Sender selection requires a version 6 sandbox. Use a fresh `EEZ_RUN_DIR` if you are running an older deployment.
+To preview an explicit-route request, use `./aztec-eez simulate --file request.json --sender ADDRESS`. The preview validates and reports the selected wallet. It only runs the destination, so it neither changes the contracts’ caller identities nor signs or charges a transaction. Sender selection requires a version 6 sandbox. Use a fresh `EEZ_RUN_DIR` if you are running an older deployment.
 
 ### Multicalls with EEZ proxies
 
 Pass the outer function once. For example, `buyFromLastPrice()` on Ethereum reads the Aztec price and uses that result to make its next proxy call. On Aztec, `buy_on_ethereum(Field)` does the same against Ethereum. The receipt's `results` array contains the remote return values in execution order. Local-only subcalls can take part in the transaction and do not add entries to that array.
 
-For a caller-supplied batch, use the batching entry point your contract exposes. The Solidity price book supports `multicall(bytes[])`. After `./eez deploy pricebook`, encode two ordinary purchases and submit them together.
+For a caller-supplied batch, use the batching entry point your contract exposes. The Solidity price book supports `multicall(bytes[])`. After `./aztec-eez deploy pricebook`, encode two ordinary purchases and submit them together.
 
 ```sh
 cast_bin="${AZTEC_HOME:-$HOME/.aztec}/versions/6.0.0/bin/aztec-cast"
 buy=$("$cast_bin" calldata 'buy(uint256,uint256)' 7 21)
 next=$("$cast_bin" calldata 'buyFromLastPrice()')
-./eez compose --chain ethereum books 'multicall(bytes[])' "[$buy,$next]"
+./aztec-eez compose --chain ethereum books 'multicall(bytes[])' "[$buy,$next]"
 ```
 
 The first purchase writes 21 on Aztec. The next purchase reads 21 and writes 66. All three remote results appear in one receipt. A rejected purchase aborts the batch. A sandbox call tree can contain up to sixteen crossings.
@@ -341,7 +356,7 @@ multicall=0xcA11bde05977b3631167028862bE2a173976CA11
 evmApp=$(jq -er .evmApp "${EEZ_RUN_DIR:-.state}/active/pair-books.json")
 local_price=$("$cast_bin" calldata 'lastPrice()')
 remote_price=$("$cast_bin" calldata 'lastRemotePrice()')
-./eez compose --chain ethereum "$multicall" 'aggregate3((address,bool,bytes)[])' \
+./aztec-eez compose --chain ethereum "$multicall" 'aggregate3((address,bool,bytes)[])' \
   "[($evmApp,false,$local_price),($evmApp,false,$remote_price)]"
 ```
 
@@ -351,7 +366,7 @@ With `compose`, a remote handler can call another proxy before returning, regard
 
 ### Cross-chain static reads
 
-With `compose`, the composer detects static reads from the proxy execution. The caller can use the return value in a local write. Both directions are exercised by `./eez demo pricebook`.
+With `compose`, the composer detects static reads from the proxy execution. The caller can use the return value in a local write. Both directions are exercised by `./aztec-eez demo pricebook`.
 
 The first Anvil account is the default Ethereum user. It signs and pays for the Ethereum application transaction unless you select a different funded Anvil wallet. The authorized accounts are set at deployment.
 
@@ -393,33 +408,33 @@ Forced rollback is distinct from a destination revert. Several remote calls can 
 For older networks and scripts that specify the remote calls, the three-argument `register` command registers the pair on Ethereum if needed and saves its CLI name locally. That name also works with `compose --chain` on either chain. Named explicit calls also register the pair on first use. The explicit Aztec-origin interface uses the Noir application's `eez_start(id, target, selector, args, extra)` adapter.
 
 ```sh
-./eez register myapp "$noirApp" "$evmApp"
-./eez to-ethereum myapp 'price(uint256)' 7
+./aztec-eez register myapp "$noirApp" "$evmApp"
+./aztec-eez to-ethereum myapp 'price(uint256)' 7
 ```
 
 Place `--extra HEX` before the pair name to pass additional bytes to the Noir caller. To retry a specific operation, place `--id ID` immediately after the direction. Omitting it starts a new operation. IDs are nonzero 32-byte lowercase hex values with the high 16 bits clear.
 
-For scripts that already produce JSON, use `./eez register --file pair.json` with a `{ "noirApp": "...", "evmApp": "..." }` object. Submit a call with `./eez call request.json`. Include those addresses, `direction` (`aztec-to-ethereum` or `ethereum-to-aztec`), hex calldata in `data`, and `callback` calldata for Ethereum-origin calls. The optional fields are `id`, `extra` and `isStatic`. For a working file, run `./eez test routes` and try `./eez call "${EEZ_RUN_DIR:-.state}/active/example-to-ethereum.json"`.
+For scripts that already produce JSON, use `./aztec-eez register --file pair.json` with a `{ "noirApp": "...", "evmApp": "..." }` object. Submit a call with `./aztec-eez call request.json`. Include those addresses, `direction` (`aztec-to-ethereum` or `ethereum-to-aztec`), hex calldata in `data`, and `callback` calldata for Ethereum-origin calls. The optional fields are `id`, `extra` and `isStatic`. For a working file, run `./aztec-eez test routes` and try `./aztec-eez call "${EEZ_RUN_DIR:-.state}/active/example-to-ethereum.json"`.
 
 A settled receipt includes the L1 transaction, the Aztec checkpoint, and the raw remote return bytes. Operations that submit an Aztec transaction also include its hash.
 
-Use `./eez recover <id>` to recover a successful settlement or a mined, reverted Ethereum-origin static read or static-only batch. The command prefers a successful settlement for the ID. A reverted read emits no settlement event, so recovery uses its recorded transaction hash or searches local Anvil block history. A proposal rejected before mining has no L1 receipt. Run `./eez down` to stop this network.
+Use `./aztec-eez recover <id>` to recover a successful settlement or a mined, reverted Ethereum-origin static read or static-only batch. The command prefers a successful settlement for the ID. A reverted read emits no settlement event, so recovery uses its recorded transaction hash or searches local Anvil block history. A proposal rejected before mining has no L1 receipt. Run `./aztec-eez down` to stop this network.
 
 #### Explicit ordered batches
 
-Explicit ordered batches require network version 3 or later. For explicit routes, use `--then` to combine calls into one settlement in the order listed. The direction applies to the whole batch. Each call names its own pair and can carry its own `--static` flag or callback. With the pair from `./eez deploy pricebook`, this reads the Ethereum price, updates it to 45, then reads the new price in the same transaction.
+Explicit ordered batches require network version 3 or later. For explicit routes, use `--then` to combine calls into one settlement in the order listed. The direction applies to the whole batch. Each call names its own pair and can carry its own `--static` flag or callback. With the pair from `./aztec-eez deploy pricebook`, this reads the Ethereum price, updates it to 45, then reads the new price in the same transaction.
 
 ```sh
-./eez to-ethereum --static books 'lastPrice()' \
+./aztec-eez to-ethereum --static books 'lastPrice()' \
   --then books 'price(uint256)' 9 \
   --then --static books 'lastPrice()'
 ```
 
-The equivalent file form is `./eez call batch.json` with a `calls` array of single-call objects and an optional batch-level `id`. For a CLI batch, use `--id ID` immediately after the direction.
+The equivalent file form is `./aztec-eez call batch.json` with a `calls` array of single-call objects and an optional batch-level `id`. For a CLI batch, use `--id ID` immediately after the direction.
 
 The receipt contains an ordered `results` array and one Ethereum transaction hash. A later getter sees an earlier write. An application revert or a return-value mismatch aborts the entire batch.
 
-After settlement, a retry with the same ID and the same ordered requests returns the original receipt. If the intent file is missing, the SDK compares the request with the mined settlement before submitting anything. Reusing an ID for a different request, including through the counter SDK, raises an operation ID conflict. New Aztec-origin settlements include a hash of the source-only `extra` bytes. For older settlements, a retry with a missing intent needs the original signed Aztec transaction to verify those bytes. Receipt lookup with `./eez recover <id>` needs only `network.json` and `deployment.json` on a running network.
+After settlement, a retry with the same ID and the same ordered requests returns the original receipt. If the intent file is missing, the SDK compares the request with the mined settlement before submitting anything. Reusing an ID for a different request, including through the counter SDK, raises an operation ID conflict. New Aztec-origin settlements include a hash of the source-only `extra` bytes. For older settlements, a retry with a missing intent needs the original signed Aztec transaction to verify those bytes. Receipt lookup with `./aztec-eez recover <id>` needs only `network.json` and `deployment.json` on a running network.
 
 - **Explicit Ethereum origin.** Provide a callback on the first row. A callback on a later row starts another application invocation. Omit it when the preceding callback makes that proxy call itself. A single Solidity function can issue a view call, a mutable call, and another view call. Each remote read executes in an AVM static frame. A batch made entirely of remote reads pins the existing native archive. A batch containing writes executes one Aztec transaction. Reads between writes are pinned to the local attester's commitment to that executed prefix. The first and last EEZ roots correspond to the native parent and final archive. A static entry supplies reusable return bytes at its pinned root. The Solidity callback determines which lookups it issues.
 - **Explicit Aztec origin.** The wallet invokes `eez_start` once per listed row in one Aztec transaction. The composer quotes the ordered EVM calls in one reversible execution through the real proxies. At settlement EEZ performs the calls in that order and verifies their return bytes against the rolling hash. Each static row enters the EVM destination under `STATICCALL`.
@@ -431,11 +446,11 @@ The pinned Aztec account entrypoint accepts up to five application calls per tra
 ## Multiple Aztec rollups on one L1
 
 ```sh
-./eez test multi
-./eez test multi-many
+./aztec-eez test multi
+./aztec-eez test multi-many
 ```
 
-Each test creates a disposable network. For a reusable network, run `./eez multi-up` in a fresh `EEZ_RUN_DIR` for two nodes or `./eez up --rollups 3` for three. The `--rollups` option overrides `EEZ_ROLLUPS`. Stop the whole group with `./eez down` before changing its size. Each additional sequencer needs its own funded Anvil account and memory for a node and wallet. The supplied account allocation fits up to 14 nodes. A single joint block is also subject to Anvil’s gas and blob limits.
+Each test creates a disposable network. For a reusable network, run `./aztec-eez multi-up` in a fresh `EEZ_RUN_DIR` for two nodes or `./aztec-eez up --rollups 3` for three. The `--rollups` option overrides `EEZ_ROLLUPS`. Stop the whole group with `./aztec-eez down` before changing its size. Each additional sequencer needs its own funded Anvil account and memory for a node and wallet. The supplied account allocation fits up to 14 nodes. A single joint block is also subject to Anvil’s gas and blob limits.
 
 The registry assigns each rollup an ID. `active/rollups.json` lists the native rollup contracts, endpoints and per-rollup state paths. Each node has its own genesis archive, wallet store, registrations, proxies, signed outbox and sequencer. Ethereum has route ID 0.
 
@@ -493,7 +508,7 @@ The GitHub Actions workflow runs the demos, failure tests, network reuse and shu
 
 The end-to-end suite reads both applications independently. It checks both call directions, both late caller reverts, an independently changed target that invalidates a quote, a rejected native checkpoint after an Ethereum write, and receipt recovery by a fresh composer process. It also checks that retrying an operation ID produces exactly one settlement.
 
-Native proving is opt-in. Start a fresh network with `EEZ_PROOF_MODE=native ./eez up` for real proofs or `EEZ_PROOF_MODE=simulate ./eez up` to simulate the circuits. Omit the setting for the default mock profile. Run `./eez down` before switching modes. The default native deadline is 72 seconds from the sealed checkpoint. For a slower private prover, `EEZ_PROOF_WINDOW_MS` can extend the total budget. The builder still has at most 72 seconds after the last proof is ready, and the L1 parent must stay unchanged. [Measurements and limits](docs/proof-backed-settlement.md#profiles-and-timing)
+Native proving is opt-in. Start a fresh network with `EEZ_PROOF_MODE=native ./aztec-eez up` for real proofs or `EEZ_PROOF_MODE=simulate ./aztec-eez up` to simulate the circuits. Omit the setting for the default mock profile. Run `./aztec-eez down` before switching modes. The default native deadline is 72 seconds from the sealed checkpoint. For a slower private prover, `EEZ_PROOF_WINDOW_MS` can extend the total budget. The builder still has at most 72 seconds after the last proof is ready, and the L1 parent must stay unchanged. [Measurements and limits](docs/proof-backed-settlement.md#profiles-and-timing)
 
 The operator controls sequencing, the Anvil builder and the ECDSA signers. By default Aztec’s development verifier accepts an empty validity proof. [Native mode](docs/proof-backed-settlement.md) requires real transaction proofs and the pinned Honk verifier. Aztec proofs authenticate the archive transition. The EEZ attester still certifies the cross-VM execution correspondence. Strict bundles rely on exclusive control of Anvil and reversible candidate blocks. Public Ethereum gives no equivalent guarantee across separate transactions. The custom application interface covers public, zero-value calls and static reads. Each chain accounts for its own fees. The native Aztec rollup, AVM execution, EEZ registry, ECDSA verification, cross-chain proxy, and Anvil receipts run as real components. All bundled identities are public development identities.
 

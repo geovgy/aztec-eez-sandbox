@@ -1,6 +1,6 @@
 // Run CLI goals in order and share setup within this process. Values from Make
 // remain separate arguments.
-import { run } from '../eez';
+import { run } from '../aztec-eez';
 
 const { APP, REQUEST, SENDER, SUITE } = process.env;
 const commands = {

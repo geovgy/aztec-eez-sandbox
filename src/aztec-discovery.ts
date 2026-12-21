@@ -1,6 +1,7 @@
 // A missing table row is returned as structured AVM revert data during
 // simulation. The wallet enqueues the preparation, direct application calls
 // and final table check in the same Aztec transaction.
+import { cliName } from './cli-name.ts';
 import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { APP_MAX_CALLS } from '@aztec-labs/entrypoints/encoding';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
@@ -84,7 +85,7 @@ export async function composeAztecBatch(az: AztecSession, calls: (AztecCall & { 
       continue;
     }
     const proxy: AztecAddress = (await router.methods.proxy_for(BigInt(call.to)).simulate({ from: az.operator })).result;
-    if (BigInt(proxy.toString()) === 0n) throw Error(`No Aztec proxy for ${call.to}. Run ./eez register ${call.to} first`);
+    if (BigInt(proxy.toString()) === 0n) throw Error(`No Aztec proxy for ${call.to}. Run ${cliName} register ${call.to} first`);
     const { selector, args } = callFields(call.data);
     resolved.push({ to: proxy.toString(), data: concatHex([toHex(proxySelector.value, { size: 4 }),
       ...[selector, ...args].map(arg => toHex(arg, { size: 32 }))]) });

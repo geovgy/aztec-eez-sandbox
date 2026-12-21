@@ -1,5 +1,6 @@
 // Syntax is shared by the launcher and the locked worker. Keep it independent
 // of deployment state, generated artifacts and the Aztec toolchain.
+import { cliName } from './cli-name.ts';
 import { resolve } from 'node:path';
 import { MAX_PAYLOAD_BYTES, PEER_PUBLISHERS } from './limits.ts';
 
@@ -67,7 +68,7 @@ export const poolSuites = ['native-timing', 'native', 'native-joint', 'multi-sim
 // Parse the entire list before running even the first prerequisite.
 export function testArgs(args: string[], suites: object) {
   const rest = [...args];
-  if (!rest.length) throw new UsageError('Expected ./eez test SUITE [SUITE...]');
+  if (!rest.length) throw new UsageError(`Expected ${cliName} test SUITE [SUITE...]`);
   const steps: { name: string; suite?: string }[] = [];
   while (rest.length) {
     const name = rest.shift()!;
@@ -107,10 +108,10 @@ export function requestArgs(action: 'compose' | 'simulate', args: string[]) {
     if (chain || id || rest.length) throw new UsageError('Only --sender can accompany --file');
     return { file: resolve(process.env.EEZ_CLI_CWD ?? process.cwd(), file), sender };
   }
-  if (action === 'simulate') throw new UsageError('Expected ./eez simulate --file REQUEST.json [--sender ADDRESS]');
+  if (action === 'simulate') throw new UsageError(`Expected ${cliName} simulate --file REQUEST.json [--sender ADDRESS]`);
   const [target, signature, ...values] = rest;
   if (!target || (!isSignature(signature) && !/^0x(?:[0-9a-fA-F]{2})*$/.test(signature))) {
-    throw new UsageError("Expected ./eez compose [OPTIONS] TARGET 'fn(types)' [ARGS...] or ./eez compose --file REQUEST.json");
+    throw new UsageError(`Expected ${cliName} compose [OPTIONS] TARGET 'fn(types)' [ARGS...] or ${cliName} compose --file REQUEST.json`);
   }
   if (signature.startsWith('0x') && values.length) throw new UsageError('Encoded outer calldata takes no additional arguments');
   return { target, signature, values, chain, id, sender };

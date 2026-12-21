@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after ./eez demo counter.
+# Run after ./aztec-eez demo counter.
 set -euo pipefail
 export LOG_LEVEL=silent
 active="${EEZ_RUN_DIR:-.state}/active"
@@ -27,9 +27,9 @@ try {
 JS
 app=$(jq -er .to "$tmp/app.json")
 sender=$(jq -er .sender "$tmp/app.json")
-if error=$(./eez compose "$app" 'increment_ethereum_and_store()' 2>&1); then exit 1; fi
+if error=$(./aztec-eez compose "$app" 'increment_ethereum_and_store()' 2>&1); then exit 1; fi
 [[ "$error" == *'owner only'* ]]
-receipt=$(./eez compose --sender "$sender" "$app" 'increment_ethereum_and_store()')
+receipt=$(./aztec-eez compose --sender "$sender" "$app" 'increment_ethereum_and_store()')
 jq -e '.status == "settled" and (.results | length == 1)' <<<"$receipt" >/dev/null
 
 # Exercise all five application slots. Even the nested account entrypoint's
@@ -40,7 +40,7 @@ data=$(node --input-type=module -e '
 ')
 jq --arg data "$data" '.to as $app | {origin: "aztec", sender, calls: [range(5) | {chain: "aztec", to: $app, data: $data}]}' \
   "$tmp/app.json" > "$tmp/batch.json"
-batch=$(./eez compose --file "$tmp/batch.json")
+batch=$(./aztec-eez compose --file "$tmp/batch.json")
 id=$(jq -er 'select(.status == "settled" and (.results | length == 5)) | .id' <<<"$batch")
 node --input-type=module - "$active/submitted-$id.json" "$app" "$sender" "$receipt" "$batch" <<'JS'
 import assert from 'node:assert/strict';
@@ -86,5 +86,5 @@ try {
   await az.wallet.stop();
 }
 JS
-./eez compose --sender "$sender" "$app" 'increment_ethereum_and_store()' | jq -e '.status == "settled"' >/dev/null
+./aztec-eez compose --sender "$sender" "$app" 'increment_ethereum_and_store()' | jq -e '.status == "settled"' >/dev/null
 echo 'PASS direct Aztec wallet sender, five application calls, fee payer and incomplete-table rollback'

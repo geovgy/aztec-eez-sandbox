@@ -40,7 +40,7 @@ try {
     checkBrokerAddress(url);
     brokers.push(url);
   }
-  const test = spawn(process.execPath, ['eez', 'test', suite], {
+  const test = spawn(process.execPath, ['aztec-eez', 'test', suite], {
     stdio: 'inherit', env: { ...env, EEZ_PROVER_BROKERS: brokers.join(',') },
   });
   const [exit] = await once(test, 'exit');

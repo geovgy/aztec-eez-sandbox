@@ -50,23 +50,24 @@ jobs:
       - name: Check CLI and Make compatibility before bootstrap
         run: |
           node --test tests/cli.test.mjs
-          ./eez --help | grep -F "./eez compose --file REQUEST.json"
+          ./aztec-eez --help | grep -F "./aztec-eez compose --file REQUEST.json"
           test ! -e .state
           test ! -e node_modules
       - name: Build, reuse the running network, and test both directions
         run: |
-          ./eez typecheck
-          ./eez network up
+          ./aztec-eez typecheck
+          ./aztec-eez network up
           test node_modules -ef "$HOME/.aztec/versions/6.0.0/node_modules"
           test ! -e .work
           pid=$(cat .state/active/pid)
-          ./eez deploy | jq -e '(.requests | length) == 2'
+          ./aztec-eez deploy | jq -e '(.requests | length) == 2'
+          bash scripts/test-cli-install.sh
           bash scripts/test-starter.sh
-          ./eez demo counter
-          ./eez test e2e call-tree routes
-          ./eez demo pricebook
-          ./eez demo swap
-          ./eez deploy pricebook | jq -e '.noirApp and .evmApp and .proxy'
+          ./aztec-eez demo counter
+          ./aztec-eez test e2e call-tree routes
+          ./aztec-eez demo pricebook
+          ./aztec-eez demo swap
+          ./aztec-eez deploy pricebook | jq -e '.noirApp and .evmApp and .proxy'
           bash scripts/test-named-calls.sh
           bash scripts/test-compose-files.sh
           bash scripts/test-senders.sh
@@ -74,31 +75,31 @@ jobs:
           bash scripts/test-direct-aztec.sh
           active=.state/active
           counter="$active/counter-demo.json"
-          ./eez compose --chain ethereum "$(jq -er .evmApp "$counter")" 'incrementAztec()' |
+          ./aztec-eez compose --chain ethereum "$(jq -er .evmApp "$counter")" 'incrementAztec()' |
             jq -e '.status == "settled" and (.results | length == 1)'
-          ./eez compose --chain aztec "$(jq -er .noirApp "$counter")" 'increment_ethereum_and_store()' |
+          ./aztec-eez compose --chain aztec "$(jq -er .noirApp "$counter")" 'increment_ethereum_and_store()' |
             jq -e '.status == "settled" and (.results | length == 1)'
           swap_id=$(jq -er .id "$active/swap-request.json")
           swap_app=$(jq -er .to "$active/swap-request.json")
           swap_deployment="$active/swap-deployment-$swap_id.json"
-          ./eez compose --chain aztec --id "$swap_id" "$swap_app" 'swap(Field,Field,u128,u128)' \
+          ./aztec-eez compose --chain aztec --id "$swap_id" "$swap_app" 'swap(Field,Field,u128,u128)' \
             "$(jq -er .ercA "$swap_deployment")" "$(jq -er .ercB "$swap_deployment")" 30 48 |
             jq -e --arg id "$swap_id" '.id == $id and .status == "settled"'
           bob_req="$active/swap-request-bob.json"
-          ./eez compose --chain aztec --sender "$(jq -er .sender "$bob_req")" --id "$(jq -er .id "$bob_req")" \
+          ./aztec-eez compose --chain aztec --sender "$(jq -er .sender "$bob_req")" --id "$(jq -er .id "$bob_req")" \
             "$swap_app" 'swap(Field,Field,u128,u128)' \
             "$(jq -er .ercB "$swap_deployment")" "$(jq -er .ercC "$swap_deployment")" 4 8 |
             jq -e --arg id "$(jq -er .id "$bob_req")" '.id == $id and .status == "settled"'
-          ./eez recover "$swap_id" | jq -e --arg id "$swap_id" '.id == $id and .status == "settled"'
-          ./eez register --file "$active/example-pair.json"
+          ./aztec-eez recover "$swap_id" | jq -e --arg id "$swap_id" '.id == $id and .status == "settled"'
+          ./aztec-eez register --file "$active/example-pair.json"
           for request in to-aztec to-ethereum read-aztec read-ethereum batch-to-aztec batch-to-ethereum; do
-            ./eez call "$active/example-$request.json"
+            ./aztec-eez call "$active/example-$request.json"
           done
           test "$pid" = "$(cat .state/active/pid)"
           # Shutdown must wait for an in-flight operation to release its lock.
           exec 8>.state/operation.lock
           flock 8
-          ./eez down 8>&- &
+          ./aztec-eez down 8>&- &
           stopping=$!
           sleep 1
           kill -0 "$pid"
@@ -113,10 +114,10 @@ jobs:
       - name: Stop the local network
         if: always()
         run: |
-          if [[ -f .state/active/pid ]]; then ./eez down; fi
+          if [[ -f .state/active/pid ]]; then ./aztec-eez down; fi
       - name: Run pinned EEZ conformance baseline
         run: |
-          ./eez test reference
+          ./aztec-eez test reference
           git diff --exit-code --ignore-submodules=none
 
   parity:
@@ -133,7 +134,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Run isolated EEZ integration checks
-        run: ./eez test ${{ matrix.checks }}
+        run: ./aztec-eez test ${{ matrix.checks }}
       - name: Check the reference and tracked files
         run: git diff --exit-code --ignore-submodules=none
 
@@ -165,12 +166,12 @@ jobs:
             *) exit 1 ;;
           esac
           if [[ "$BROKER_AGENTS" == off ]]; then
-            ./eez test "$suite"
+            ./aztec-eez test "$suite"
           else
-            EEZ_PROVER_AGENTS="$BROKER_AGENTS" ./eez test prover-pool --suite "$suite"
+            EEZ_PROVER_AGENTS="$BROKER_AGENTS" ./aztec-eez test prover-pool --suite "$suite"
           fi
       - name: Check native rejection of simulated worker output
-        run: EEZ_PROOF_MODE=native ./eez test prover-broker
+        run: EEZ_PROOF_MODE=native ./aztec-eez test prover-broker
       - name: Report the total and inclusion times
         if: always()
         shell: bash

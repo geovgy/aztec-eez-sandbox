@@ -1,3 +1,4 @@
+import { cliName } from '../../src/cli-name.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { getMessageHashFromIntent, SetPublicAuthwitContractInteraction } from '@aztec-labs/aztec.js/authorization';
@@ -560,7 +561,7 @@ try {
   save('swap-request', swapRequest);
   save('swap-request-bob', bobsSwap);
   console.log('Retrieve the settled swap receipt with');
-  console.log(`./eez compose --chain aztec --id ${swapId} ${remote.noirApp} 'swap(Field,Field,u128,u128)' ${ercA.address} ${ercB.address} ${amount} ${freshQuote}`);
+  console.log(`${cliName} compose --chain aztec --id ${swapId} ${remote.noirApp} 'swap(Field,Field,u128,u128)' ${ercA.address} ${ercB.address} ${amount} ${freshQuote}`);
 } finally {
   await az.wallet.stop();
 }

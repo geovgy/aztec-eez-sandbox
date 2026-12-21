@@ -1,3 +1,4 @@
+import { cliName } from '../../src/cli-name.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { startAnvil } from '@aztec-labs/ethereum/test';
@@ -13,7 +14,7 @@ import { deployer, ethereum, evmWallet, signer } from '../../src/ethereum.ts';
 import { candidateBlock, withL1Lock } from '../../src/l1-bundle.ts';
 import { artifact, has, save } from '../../src/state.ts';
 
-if (!process.env.EEZ_STATE || has('network')) throw Error('Run ./eez test proof to use an isolated state directory');
+if (!process.env.EEZ_STATE || has('network')) throw Error(`Run ${cliName} test proof to use an isolated state directory`);
 const net = await startAnvil({ port: 0 });
 try {
   save('network', { l1: net.rpcUrl });

@@ -1,6 +1,7 @@
-# Compatibility targets. Setup, prerequisites and locking live in ./eez.
+# Compatibility targets. Setup, prerequisites and locking live in ./aztec-eez.
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
+PREFIX ?= $(HOME)/.local
 export APP ?= examples/starter
 export REQUEST
 export SENDER
@@ -13,24 +14,29 @@ targets := bootstrap build typecheck network-up network-down eez-up eez-deploy \
            test-multi test-multi-many test-multi-sim test-native test-native-timing \
            test-native-workers test-native-joint test-prover-broker test-prover-pool
 goals := $(filter $(targets),$(MAKECMDGOALS))
-unknown := $(filter-out help $(targets),$(MAKECMDGOALS))
-.PHONY: help $(targets) run-goals
+unknown := $(filter-out help install uninstall $(targets),$(MAKECMDGOALS))
+.PHONY: help install uninstall $(targets) run-goals
+
+install uninstall:
+	@bash scripts/install-cli.sh "$@" "$(PREFIX)/bin"
 
 help:
-	@printf 'Aztec EEZ Sandbox\nRun ./eez --help for all CLI commands.\n\n'
+	@printf 'Aztec EEZ Sandbox\nRun ./aztec-eez --help for all CLI commands.\n\n'
 	@printf '  %-38s %s\n' \
+	  'make install' 'Link aztec-eez into ~/.local/bin (override with PREFIX)' \
+	  'make uninstall' 'Remove the aztec-eez link for this checkout' \
 	  'make network-up' 'Start the local network' \
 	  'make network-down' 'Stop the local network' \
 	  'make eez-up' 'Start the network and deploy the EEZ router' \
 	  'make pricebook-deploy' 'Deploy the price books and bind their EEZ proxies' \
-	  './eez compose --chain CHAIN ...' 'Call an application on ethereum or aztec (see ./eez --help)' \
+	  './aztec-eez compose --chain CHAIN ...' 'Call an application on ethereum or aztec (see ./aztec-eez --help)' \
 	  'make counter-demo' 'Run the cross-chain counter demo' \
 	  'make pricebook-demo' 'Run the price-book demo' \
 	  'make swap-demo' 'Run the token swap demo' \
 	  'make eez-deploy [APP=examples/starter]' 'Deploy a pair, register it, and write example requests' \
 	  'make eez-simulate REQUEST=request.json' 'Preview the remote calls without submitting' \
 	  'make eez-register REQUEST=pair.json' 'Register an explicit-route pair from JSON' \
-	  './eez compose --file request.json' 'Submit a saved outer call' \
+	  './aztec-eez compose --file request.json' 'Submit a saved outer call' \
 	  'make test-e2e' 'Run the sandbox end-to-end tests' \
 	  'make multi-up' 'Start two Aztec nodes sharing one L1 and registry' \
 	  'make test-multi' 'Test joint roots, both origins, direct and nested delivery, rejection and replay' \
@@ -58,5 +64,5 @@ $(targets): run-goals
 run-goals:
 	$(if $(unknown),$(error Unknown Make target $(firstword $(unknown))))
 	$(if $(filter eez-simulate,$(goals)),$(if $(strip $(REQUEST)),,$(error Run make eez-simulate REQUEST=request.json)))
-	$(if $(filter eez-register,$(goals)),$(if $(strip $(REQUEST)),,$(error Use ./eez register REMOTE_ADDRESS or make eez-register REQUEST=pair.json)))
+	$(if $(filter eez-register,$(goals)),$(if $(strip $(REQUEST)),,$(error Use ./aztec-eez register REMOTE_ADDRESS or make eez-register REQUEST=pair.json)))
 	@node scripts/make.mjs $(goals)
